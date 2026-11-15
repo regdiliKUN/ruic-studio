@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>灵偶工坊 · 纯净播放器</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:transparent;color:#dfe6f5;font:13px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+#wrap{position:relative;width:100%;height:100%;display:grid;place-items:center}
+canvas{max-width:100%;max-height:100%;width:auto;height:auto;display:block}
+#bar{position:absolute;left:12px;bottom:10px;font-size:11px;opacity:.55;background:rgba(10,14,22,.6);padding:4px 10px;border-radius:8px;pointer-events:none}
+#err{position:absolute;inset:0;display:none;place-items:center;text-align:center;padding:24px}
+body.chk{background-image:linear-gradient(45deg,#22283a 25%,transparent 25%),linear-gradient(-45deg,#22283a 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#22283a 75%),linear-gradient(-45deg,transparent 75%,#22283a 75%);background-size:22px 22px;background-position:0 0,0 11px,11px -11px,-11px 0}
+</style></head><body>
+<div id="wrap"><canvas id="c"></canvas><div id="bar">灵偶工坊纯净播放器 · 按 M 开关麦克风 · 按空格播放/暂停</div><div id="err"></div></div>
+<script src="js/engine.js"></script>
+<script>
+(function(){
+  var q=new URLSearchParams(location.search), clean=q.has('clean')||q.get('chrome')==='0';
+  if(clean){var bar=document.getElementById('bar');if(bar)bar.style.display='none'}
+  var bg=q.get('bg');
+  if(bg==='checker')document.body.classList.add('chk');
+  else if(bg&&bg!=='transparent')document.body.style.background=bg;
+  var P=null;
+  try{P=JSON.parse(localStorage.getItem('ruic-studio-live')||'null')}catch(e){}
+  if(!P||!P.parts){
+    document.getElementById('err').style.display='grid';
+    document.getElementById('err').innerHTML='<div><h2>还没有可播放的形象</h2><p>请先在工作台点「实时预览 → 打开纯净播放器」，<br>或导出角色包后双击其中的 player.html。</p></div>';
+    return;
+  }
+  var c=document.getElementById('c'),ctx=c.getContext('2d');
+  c.width=P.canvas.w;c.height=P.canvas.h;
+  var R=new LF.engine.Renderer();R.prepare(P);
+  var t0=performance.now()/1000,last=t0,clock=t0;
+  var paused=false,mic=null,micLevel=0,ptr={x:.5,y:.5};
+  var API={project:P,renderer:R,lastLive:null,lastValues:null};window.__RuiCPlayer=API;
+  addEventListener('pointermove',function(e){ptr.x=e.clientX/innerWidth;ptr.y=e.clientY/innerHeight});
+  addEventListener('keydown',function(e){
+    if(e.code==='Space'){e.preventDefault();paused=!paused}
+    if(e.key==='m'||e.key==='M')toggleMic();
+  });
+  function toggleMic(){
+    if(mic){mic.getTracks().forEach(function(t){t.stop()});mic=null;return}
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return;
+    navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){
+      var ac=new (window.AudioContext||window.webkitAudioContext)(),src=ac.createMediaStreamSource(stream),an=ac.createAnalyser();
+      an.fftSize=1024;src.connect(an);
+      mic=Object.assign(stream,{an:an,buf:new Uint8Array(an.fftSize)});
+    }).catch(function(){});
+  }
+  function frame(){
+    var now=performance.now()/1000,dt=Math.min(.05,now-last);last=now;
+    if(!paused)clock+=dt;
+    var t=clock-t0;
+    if(mic&&mic.an){mic.an.getByteTimeDomainData(mic.buf);var s=0;for(var i=0;i<mic.buf.length;i++){var v=(mic.buf[i]-128)/128;s+=v*v}micLevel=Math.min(1,Math.sqrt(s/mic.buf.length)*4)}
+    var live=LF.engine.liveFor(P,t,{ptr:ptr,micLevel:micLevel});
+    API.lastLive=live;
+    var d=(P.timeline&&P.timeline.duration)||10;
+    var tt=t%d,mo=LF.engine.motionFor(P),mt=LF.engine.motionTime(P,tt);
+    var v=LF.engine.resolve(P,{time:tt,motionTime:mt,motion:mo,events:P.events||[],live:live});
+    API.lastValues=v;
+    R.draw(ctx,P,v,{});
+    if(q.has('debug')&&t>1.2&&document.title.indexOf('PLAYER')<0){
+      var pc=document.createElement('canvas');pc.width=pc.height=20;
+      var px=pc.getContext('2d');px.drawImage(c,0,0,20,20);
+      var pd=px.getImageData(0,0,20,20).data,f=0;
+      for(var k=3;k<pd.length;k+=4)if(pd[k]>8)f++;
+      document.title='PLAYER '+(f>20?'OK':'EMPTY')+' pixels='+f;
+    }
+    requestAnimationFrame(frame);
+  }
+  frame();
+})();
+</script></body></html>

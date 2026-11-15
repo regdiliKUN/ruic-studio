@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>灵偶工坊 RuiC Studio · 六步做出 Live2D 形象</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%237c6cff'/%3E%3Ccircle cx='32' cy='30' r='15' fill='%23fff'/%3E%3Ccircle cx='26' cy='30' r='3' fill='%232d2350'/%3E%3Ccircle cx='38' cy='30' r='3' fill='%232d2350'/%3E%3Cpath d='M26 38q6 5 12 0' stroke='%232d2350' stroke-width='2.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/studio.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">✦</span>
+    <div class="brand-text"><b>灵偶工坊</b><small>RuiC Studio</small></div>
+  </div>
+  <div class="project-meta">
+    <input id="project-name" aria-label="工程名称" value="星野小偶 · 示例" maxlength="40">
+    <span id="save-pill" class="pill">本机工作区</span>
+  </div>
+  <div class="top-actions">
+    <button id="act-undo" class="icon-btn" title="撤销 Ctrl+Z"></button>
+    <button id="act-redo" class="icon-btn" title="重做 Ctrl+Shift+Z"></button>
+    <button id="act-save" class="quiet" title="保存到浏览器"></button>
+    <button id="act-import-project" class="quiet" title="打开工程或角色包"></button>
+    <button id="act-help" class="icon-btn" title="使用帮助"></button>
+    <button id="act-quick-export" class="primary" title="直接跳到导出"></button>
+  </div>
+</header>
+
+<nav class="stepper" aria-label="制作流程">
+  <div class="stepper-inner" id="stepper"></div>
+</nav>
+
+<main class="workbench">
+  <aside class="left-pane" aria-label="阶段面板">
+    <div id="guide-card" class="guide-card"></div>
+    <div id="panel-body" class="panel-body"></div>
+    <div class="left-footer">
+      <button id="prev-step" class="secondary"></button>
+      <button id="next-step" class="primary"></button>
+    </div>
+  </aside>
+
+  <section class="center-pane">
+    <div class="stage-toolbar">
+      <div class="tool-group" id="tool-group">
+        <button data-tool="select" class="tool active" title="选择 / 拖动部件"></button>
+        <button data-tool="anchor" class="tool" title="拖动五官锚点"></button>
+        <button data-tool="polygon" class="tool" title="圈选新增可动部位"></button>
+        <button data-tool="warp" class="tool" title="网格形变控制点"></button>
+      </div>
+      <div class="tool-divider"></div>
+      <label class="mini-select">网格
+        <select id="grid-step">
+          <option value="0">关闭</option><option value="100">100px</option>
+          <option value="50">50px</option><option value="25">25px</option>
+          <option value="10">10px</option><option value="5">5px</option>
+        </select>
+      </label>
+      <label class="mini-select">视图
+        <select id="view-mode">
+          <option value="animate">动效视图</option>
+          <option value="original">原始立绘</option>
+          <option value="isolate">图层隔离</option>
+        </select>
+      </label>
+      <label class="mini-select">背景
+        <select id="bg-mode">
+          <option value="checker">透明棋盘</option>
+          <option value="dark">深色</option>
+          <option value="green">绿幕</option>
+          <option value="white">纯白</option>
+          <option value="transparent">纯透明</option>
+        </select>
+      </label>
+      <div class="tool-spacer"></div>
+      <button id="zoom-out" class="icon-btn" title="缩小"></button>
+      <output id="zoom-label">100%</output>
+      <button id="zoom-in" class="icon-btn" title="放大"></button>
+      <button id="fit-view" class="quiet small" title="适应画布">适应</button>
+    </div>
+    <div id="stage" class="stage checker">
+      <div id="stage-inner" class="stage-inner">
+        <canvas id="avatar" aria-label="形象实时画布"></canvas>
+        <canvas id="overlay" aria-label="编辑叠加层"></canvas>
+      </div>
+      <div id="stage-hint" class="stage-hint"></div>
+      <div id="polygon-actions" class="polygon-actions" hidden>
+        <input id="polygon-name" value="新部件" maxlength="20" aria-label="新部件名称">
+        <button id="polygon-finish" class="primary small">完成轮廓</button>
+        <button id="polygon-cancel" class="secondary small">取消</button>
+      </div>
+      <div id="drop-overlay" class="drop-overlay"><div><b>松开即可导入立绘</b><span>PNG / JPG / WebP</span></div></div>
+    </div>
+    <div class="stage-status">
+      <span id="status-left">本地渲染 · 素材不出本机</span>
+      <span id="status-right"></span>
+    </div>
+  </section>
+
+  <aside class="right-pane" aria-label="姿态控制台">
+    <div class="right-head">
+      <div><b>姿态控制台</b><small>拖动滑杆，立刻看到变化</small></div>
+      <button id="reset-pose" class="quiet small">回正</button>
+    </div>
+    <div id="param-console" class="param-console"></div>
+    <div class="right-foot">
+      <button id="try-param" class="secondary full">试一试（自动往返）</button>
+      <button id="save-expression" class="quiet full">把当前姿态存为表情</button>
+    </div>
+  </aside>
+</main>
+
+<footer id="timeline-panel" class="timeline-panel">
+  <div class="transport">
+    <div class="transport-left">
+      <button id="tl-back" class="icon-btn" title="回到开头"></button>
+      <button id="tl-play" class="play-btn" title="播放 / 暂停（空格）"></button>
+      <span id="tl-time">00:00.00</span><span class="muted">/</span><span id="tl-duration">00:10.00</span>
+      <label class="chk"><input id="tl-loop" type="checkbox" checked> 循环</label>
+    </div>
+    <div class="transport-right">
+      <button id="tl-audio" class="secondary small">导入配音</button>
+      <button id="tl-demo-audio" class="quiet small">示例口播包络</button>
+      <button id="tl-addevent" class="quiet small">＋ 添加事件</button>
+      <button id="tl-clear" class="quiet small">清空事件</button>
+    </div>
+  </div>
+  <div class="timeline-body">
+    <div id="track-labels" class="track-labels"></div>
+    <div class="timeline-scroll"><canvas id="timeline" tabindex="0" aria-label="动作时间轴"></canvas></div>
+  </div>
+  <div class="timeline-foot"><span id="tl-hint">双击轨道添加一次性事件 · 单击定位 · 空格播放</span><span id="tl-audio-name">未导入音频</span></div>
+</footer>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="help-dialog">
+  <div class="dialog-head"><h2>六步，把一张图变成会动的形象</h2><button data-close class="icon-btn"></button></div>
+  <div class="help-body" id="help-body"></div>
+</dialog>
+
+<input id="file-image" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+<input id="file-images" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+<input id="file-json" type="file" accept=".json,.yxavatar,.mavatar,.zip" hidden>
+<input id="file-audio" type="file" accept="audio/*" hidden>
+
+<script src="js/engine.js"></script>
+<script src="js/core.js"></script>
+<script src="js/engine-source.js"></script>
+<script src="js/exporter.js"></script>
+<script src="js/studio.js"></script>
+<script src="js/motion.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
