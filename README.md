@@ -7,7 +7,17 @@
 
 ## 一分钟上手
 
-**方式 A（推荐）**
+**方式 0 · Windows EXE（发给朋友最省事）**
+
+Release 附件 `RuiC-Studio-v33-friend.zip` 解压后，双击 `RuiCStudio.exe` 即可：
+EXE 自带 Node 运行时，朋友电脑**不需要装 Node.js / Python，也不需要联网**，
+会自动启动 `127.0.0.1:8797` 的本地服务并打开默认浏览器。
+双击同目录的 `create-desktop-shortcut.bat` 创建桌面快捷方式；快捷方式直接指向包体里的
+`RuiCStudio.exe`，因此右键「打开文件所在位置」会直达整个包体文件夹。
+关掉 EXE 的控制台窗口即停止服务；环境变量 `RUIC_PORT` 可改端口，`--help` 查看参数。
+EXE 由 `tools/build-exe.mjs`（Node SEA）生成，本体不入库，只在 Release 附件里提供。
+
+**方式 A（源码运行 / 开发者）**
 
 ```bash
 cd ruic-studio

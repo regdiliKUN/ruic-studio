@@ -6,23 +6,36 @@
 素材 → 编辑 → 参数绑定 → 动作表情 → 实时预览 → 导出。
 
 
-【方式 A · 最简单】直接双击 index.html
+【推荐用法】双击 RuiCStudio.exe
 ------------------------------------------------------------
-· 不用安装任何东西，Chrome / Edge 打开即可使用。
-· 建议先点「使用帮助」看一遍引导，或直接用内置示例角色「星野小偶」试手。
-· 少数浏览器在 file:// 下会限制麦克风、纯净播放器权限；遇到异常请改用方式 B。
+· 这是真正的 Windows 可执行程序，自带运行环境：
+  不用装 Node.js、不用装 Python、不用 npm install，也不需要联网。
+· 双击后出现一个黑色控制台窗口，并自动打开默认浏览器到
+  http://127.0.0.1:8797/ 。这个窗口就是本地服务，关掉它即停止软件。
+· 支持 Windows 10 / 11（64 位）。首次运行若被 SmartScreen 拦截，
+  点「更多信息」→「仍要运行」即可（个人编译的程序没有数字签名）。
+· 请保留整个文件夹：EXE 会读取同目录的 index.html / js / css，
+  单独把 EXE 拷走是打不开软件的。
 
 
-【方式 B · 推荐】一键启动本地服务
+【在桌面创建快捷方式】
 ------------------------------------------------------------
-· Windows：双击 start-windows.bat
-· Mac / Linux：首次在终端执行 chmod +x start-mac-linux.command，之后双击它
-· 需要 Node.js 20+（https://nodejs.org/），无需 npm install，无其他依赖。
-· 脚本启动后自动打开 http://127.0.0.1:8797/
-· Windows 会多出一个最小化的服务窗口，关掉它即停止服务；
-  Mac / Linux 在脚本窗口按 Ctrl+C 停止。
-· 若 8797 端口被占用，可先设置环境变量 RUIC_PORT=8798 再运行脚本，
-  然后浏览器打开 http://127.0.0.1:8798/ 。
+· 双击同目录的 create-desktop-shortcut.bat，桌面会出现「RuiC Studio」。
+· 快捷方式的Target 就是本文件夹里的 RuiCStudio.exe：
+  在桌面右键该快捷方式 →「打开文件所在位置」，会直接跳到这个包体文件夹，
+  立刻能看到 EXE 和全部素材 / 文档，不会跳到系统目录或临时目录。
+· 以后想用就双击桌面快捷方式；如果把整个文件夹搬了家，
+  重新双击一次 create-desktop-shortcut.bat 即可更新指向。
+· 高级用法：命令行执行 RuiCStudio.exe --create-shortcut 效果相同；
+  设置环境变量 RUIC_PORT 可改端口（默认 8797）；--help 查看说明。
+
+
+【备用方式（Mac / Linux，或已装 Node 时）】
+------------------------------------------------------------
+· Windows 备用：双击 start-windows.bat（需 Node.js 20+）
+· Mac / Linux：先 chmod +x start-mac-linux.command 再双击（需 Node.js 20+）
+· 也可直接双击 index.html 用 file:// 打开；该方式下麦克风与纯净播放器
+  可能受浏览器权限限制，只作为临时备用，不推荐长期使用。
 
 
 【六步分别做什么】
@@ -40,6 +53,7 @@
 · 工程保存在「当前这个浏览器的本机存储」里。换电脑、换浏览器、清缓存之前，
   务必先在第 6 步导出 .yxavatar —— 它是唯一能重新导入继续编辑的无损备份。
 · 体积较大的配音不会随浏览器自动保存，重新打开后从 .yxavatar 回导即可恢复。
+· 黑色控制台窗口不是报错，它只显示服务地址和包体目录；关掉即退出软件。
 · 导出的「单文件 HTML 播放器」可以直接发给别人或当 OBS 浏览器源，
   不需要服务器、不需要联网；解压 .yxavatar 后双击里面的 player.html 也能播放。
 · 导出的播放器受浏览器自动播放策略限制不会出声，口型按保存的波形包络开合；
@@ -58,4 +72,6 @@
 · 包内 README.md 是完整使用文档，docs/ 里有实现方案、33 轮迭代记录与技术评估。
 · GitHub：https://github.com/regdiliKUN/ruic-studio
 · 最新版打包下载：https://github.com/regdiliKUN/ruic-studio/releases/latest
+· 想自己重建 EXE：在装有 Node.js 22+ 的机器上执行 node tools/build-exe.mjs
+  （构建脚本与图标在仓库 tools/ 目录；EXE 本体只在 Release 附件里）。
 · 许可：MIT（见 LICENSE），示例角色与图标均为程序化生成，可自由使用。
