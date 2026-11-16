@@ -7,17 +7,7 @@
 
 ## 一分钟上手
 
-**方式 0 · Windows EXE（发给朋友最省事）**
-
-Release 附件 `RuiC-Studio-v33-friend.zip` 解压后，双击 `RuiCStudio.exe` 即可：
-EXE 自带 Node 运行时，朋友电脑**不需要装 Node.js / Python，也不需要联网**，
-会自动启动 `127.0.0.1:8797` 的本地服务并打开默认浏览器。
-双击同目录的 `create-desktop-shortcut.bat` 创建桌面快捷方式；快捷方式直接指向包体里的
-`RuiCStudio.exe`，因此右键「打开文件所在位置」会直达整个包体文件夹。
-关掉 EXE 的控制台窗口即停止服务；环境变量 `RUIC_PORT` 可改端口，`--help` 查看参数。
-EXE 由 `tools/build-exe.mjs`（Node SEA）生成，本体不入库，只在 Release 附件里提供。
-
-**方式 A（源码运行 / 开发者）**
+**方式 A（推荐）**
 
 ```bash
 cd ruic-studio
@@ -121,12 +111,19 @@ ruic-studio/
 │   └── engine-source.js    由 build.mjs 自动生成（勿手改）
 ├── docs/
 │   ├── IMPLEMENTATION.md   实现方案、数据模型、调研结论
-│   └── ITERATIONS.md       33 轮迭代记录与整体提升对照
+│   ├── ITERATIONS.md       33 轮迭代记录与整体提升对照
+│   ├── ITERATIONS-R2.md    第二轮（交付完整性审计与回归资产重建）迭代记录
+│   └── TECHNICAL_REVIEW.md 技术评估与一致性收尾报告
 ├── tests/
-│   ├── harness.mjs         Node vm 离线沙箱（模拟 DOM / Canvas / Image）
+│   ├── harness.mjs         Node vm 离线沙箱（模拟 DOM / Canvas / Image / Audio / localStorage）
 │   ├── run.mjs             累计回归断言
 │   ├── bench.mjs           渲染热路径基准
 │   └── server.test.mjs     静态服务黑盒测试
+├── tools/
+│   ├── sea-entry.js        EXE 内嵌入口（静态服务 + 自动开浏览器 + 桌面快捷方式）
+│   ├── build-exe.mjs       从源码可复现构建 RuiCStudio.exe（Node SEA）
+│   ├── verify.mjs          一键全量验收（语法 / 构建 / 回归 / 服务 / 基准）
+│   └── browser-selftest.mjs 真机浏览器自检（零依赖 CDP，验证 32/32 与 PLAYER OK）
 └── exports/                预留导出目录
 ```
 
@@ -139,18 +136,32 @@ ruic-studio/
 ## 自检与回归
 
 ```bash
-node build.mjs          # 同步 js/engine-source.js（改过 engine.js 后必跑）
-node tests/run.mjs      # 离线回归（含服务黑盒测试）→ TESTS PASS 59/59
-node tests/bench.mjs    # 渲染热路径基准（可选）
+node tools/verify.mjs       # 一键全量验收（推荐：串行跑完下列全部并汇总，任一失败即非零退出）
+# 或逐项运行：
+node build.mjs              # 同步 js/engine-source.js（改过 engine.js 后必跑）
+node tests/run.mjs          # 离线回归断言（Node vm 沙箱）→ TESTS PASS 59/59
+node tests/server.test.mjs  # 静态服务黑盒（自启随机端口）→ SERVER 黑盒 9/9
+node tests/bench.mjs        # 渲染热路径基准（可选，看相对差值）
+node tools/browser-selftest.mjs # 真机浏览器自检（可选，需本机 Chrome/Edge；零依赖 CDP）
 ```
 
-浏览器自检：打开 `http://127.0.0.1:8797/?selftest=1`，页面标题返回 **`SELFTEST PASS 32/32`**。
+> 数字说明：`docs/ITERATIONS.md` 与 `docs/TECHNICAL_REVIEW.md` 中记录的 `TESTS PASS 59/59`
+> 与 `engine-source.js` 45,992 字节，是**第一轮（轮 1–33）在完整开发工作区**的历史验收值。
+> 第二轮分发精简包曾缺失 `tests/`，在隔离工作区重建过 55 条独立断言（详见
+> [`docs/ITERATIONS-R2.md`](docs/ITERATIONS-R2.md)）；公开发布到本仓库时已恢复仓库原有的
+> 59 条全量套件。当前实测为 `TESTS PASS 59/59` + `SERVER 黑盒 9/9`；引擎加固后
+> 内嵌源码为 **50,393** 字节。文档闸门会在数字漂移时精确报错。
+
+浏览器自检：打开 `http://127.0.0.1:8797/?selftest=1`，页面标题返回 **`SELFTEST PASS 32/32`**；
+`player.html?debug=1` 返回 **`PLAYER OK pixels=169`**。这两项已用本机 Chrome 无头模式 + 零依赖 CDP
+实测通过（`node tools/browser-selftest.mjs` → `BROWSER SELFTEST PASS 4/4`），脚本会自动拉起服务并读取真实标题。
 覆盖：示例工程、参数求值与钳制、透明快照像素、ZIP 写读往返、独立播放器在 `srcdoc` 中真实执行并渲染、播放器尊重工程设置、配音波形口型、六个面板、单图自动分层（含闭眼 / A·I·O 差分）、工程规范化、`.yxavatar` / `.mavatar` / JSON 三种导出产物与角色包 ZIP 往返。
 
 `?debug=1` 在标题显示采样像素数与 `frames / draws / refreshes`；`?static=1` 停止帧循环便于截图；
 `player.html?debug=1` 返回 `PLAYER OK pixels=…`。
 
-逐轮改动理由与自检结果见 [`docs/ITERATIONS.md`](docs/ITERATIONS.md)。
+逐轮改动理由与自检结果见 [`docs/ITERATIONS.md`](docs/ITERATIONS.md)（第一轮）与
+[`docs/ITERATIONS-R2.md`](docs/ITERATIONS-R2.md)（本轮交付完整性迭代）。
 
 ---
 

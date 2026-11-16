@@ -38,7 +38,10 @@
       live.ParamSway = Math.sin(t * 1.1) * .45 + Math.sin(t * 2.3) * .12;
       live.ParamTail = Math.sin(t * .9 + 1) * .55;
     }
-    if (s.gaze && s.mouse) {
+    // 与 E.liveFor（三个导出成品共用）保持同一开关语义：未显式关闭即开启。
+    // 否则手改 / 未归一化工程里，工作台预览不跟随视线而导出的播放器跟随，
+    // 「预览即所得」被破坏。
+    if (s.gaze !== false && s.mouse !== false) {
       live.ParamGazeX = U.clamp((LF.state.pointer.x - .5) * 2, -1, 1);
       live.ParamGazeY = U.clamp((LF.state.pointer.y - .5) * 2, -1, 1);
     }

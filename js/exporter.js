@@ -336,6 +336,24 @@
   var EVENT_KINDS = ['blink', 'nod', 'tilt', 'sway', 'expression'];
   var BACKGROUNDS = ['checker', 'dark', 'green', 'white', 'transparent'];
   function num(v, fallback) { return typeof v === 'number' && isFinite(v) ? v : fallback; }
+  /** 等距降采样到上限：保留首尾与整体形状，用于约束来自脏工程的异常海量采样点。
+   *  mapFn 负责把源元素转成合法值。返回的数组长度 = min(len, cap)。 */
+  function boundedSamples(arr, cap, mapFn) {
+    var n = arr.length;
+    if (n <= cap) return arr.map(mapFn);
+    var out = [];
+    for (var i = 0; i < cap; i++) {
+      out.push(mapFn(arr[Math.floor(i * n / cap)]));
+    }
+    return out;
+  }
+  /** 图层素材必须是可解码的 data URL；脏字符串（手改工程 / 外部生成器常见）会被
+   *  当成图片交给 Image，导致该图层在整个生命周期里反复解码失败。归一化阶段直接
+   *  降级为占位 PNG，兑现「单坏图层不拖垮整包」的承诺，也让工程 JSON 不留垃圾串。
+   *  只扫头部，不扫描数 MB base64。 */
+  function safeImageSrc(src) {
+    return (typeof src === 'string' && /^data:image\/[^;,]+;base64,/i.test(src)) ? src : BLANK_PNG;
+  }
   function point(v, def) {
     return (v && typeof v === 'object' && isFinite(v.x) && isFinite(v.y))
       ? { x: v.x, y: v.y } : { x: def.x, y: def.y };
@@ -376,11 +394,15 @@
       q.name = (typeof q.name === 'string' && q.name) ? q.name : ('部件 ' + (i + 1));
       q.kind = typeof q.kind === 'string' ? q.kind : 'custom';
       q.group = q.group === 'body' ? 'body' : 'head';
-      q.src = typeof q.src === 'string' ? q.src : BLANK_PNG;
+      var fixedSrc = safeImageSrc(q.src);
+      if (fixedSrc !== q.src) flag('图层「' + q.name + '」素材无效，已用占位图');
+      q.src = fixedSrc;
       var sprites = {};
       if (q.sprites && typeof q.sprites === 'object') {
         Object.keys(q.sprites).forEach(function (k) {
-          if (typeof q.sprites[k] === 'string') sprites[k] = q.sprites[k];
+          var fixedSp = safeImageSrc(q.sprites[k]);
+          if (fixedSp !== q.sprites[k]) flag('差分「' + k + '」素材无效，已用占位图');
+          sprites[k] = fixedSp;
         });
       }
       q.sprites = sprites;
@@ -432,9 +454,13 @@
       b.channel = typeof b.channel === 'string' ? b.channel : 'x';
       b.easing = b.easing === 'linear' ? 'linear' : 'smooth';
       b.gain = num(b.gain, 1);
-      b.keys = b.keys.map(function (k) {
+      var rawKeys = b.keys;
+      // 曲线每帧由 sortedBy 做 O(n) 有序性检查；异常海量点会持续掉帧。
+      // 512 点已远超手工可调精度，等距降采样保留整体形状。
+      b.keys = boundedSamples(rawKeys, 512, function (k) {
         return { p: U.clamp(num(k && k.p, 0), 0, 1), v: U.clamp(num(k && k.v, 0), -1, 1) };
       });
+      if (rawKeys.length > 512) flag('绑定曲线控制点过多，已降采样');
       return b;
     });
 
@@ -478,8 +504,10 @@
     }
     p.timeline.motionId = typeof mid === 'string' ? mid : null;
 
-    p.events = (Array.isArray(p.events) ? p.events : []).filter(function (e) { return e && typeof e === 'object'; })
-      .map(function (e) {
+    var rawEvents = (Array.isArray(p.events) ? p.events : []).filter(function (e) { return e && typeof e === 'object'; });
+    var EVENT_MAX = 512;
+    if (rawEvents.length > EVENT_MAX) flag('时间轴事件过多，已等距降采样');
+    p.events = boundedSamples(rawEvents, EVENT_MAX, function (e) {
         e.id = e.id || U.uid('ev');
         var rawT = Number(e.t); if (!isFinite(rawT)) rawT = 0;
         var clampedT = E.clampEventTime(p, rawT);
@@ -520,11 +548,18 @@
     if (du && !/^data:[^;,]+;base64,/i.test(du)) {
       du = null; flag('无效的配音数据已忽略');
     }
+    // 波形包络正常为 500 点。手改 / 外部生成的工程可能塞入海量采样点，
+    // 既拖慢每次 normalize，又会被原样写进 localStorage 与导出 JSON（挤爆配额）。
+    //超过上限时等距降采样，保留整体包络形状而非直接截断后段。
+    var rawPeaks = Array.isArray(a.peaks) ? a.peaks : [];
+    var PEAK_MAX = 4096;
+    if (rawPeaks.length > PEAK_MAX) flag('配音波形采样点过多，已等距降采样');
+    var peaks = boundedSamples(rawPeaks, PEAK_MAX, function (v) { return U.clamp(num(v, 0), 0, 1); });
     p.audio = {
       name: typeof a.name === 'string' ? a.name : null,
       dataUrl: du,
       packedName: packed,
-      peaks: Array.isArray(a.peaks) ? a.peaks.map(function (v) { return U.clamp(num(v, 0), 0, 1); }) : []
+      peaks: peaks
     };
     p.source = (p.source && typeof p.source === 'object') ? p.source : null;
     p.meta = (p.meta && typeof p.meta === 'object') ? p.meta : {};

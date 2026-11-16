@@ -599,11 +599,20 @@
     var x = c.getContext('2d'); fn(x, w, h);
     return c.toDataURL('image/png');
   };
+  /** 错误里带素材摘要（不泄漏 base64 全文），便于多图导入 / 重建分层时定位坏图 */
+  function srcHint(src) {
+    var s = String(src == null ? '' : src);
+    if (s.indexOf('data:') === 0) {
+      var comma = s.indexOf(',');
+      return s.slice(0, Math.min(comma < 0 ? 40 : comma, 40)) + (comma >= 0 ? '(base64 ' + (s.length - comma - 1) + ' 字符)' : '');
+    }
+    return s.slice(0, 60);
+  }
   E.loadImage = function (src) {
     return new Promise(function (resolve, reject) {
       var im = new Image();
       im.onload = function () { resolve(im); };
-      im.onerror = function () { reject(new Error('图片解码失败')); };
+      im.onerror = function () { reject(new Error('图片解码失败：' + srcHint(src))); };
       im.src = src;
     });
   };
@@ -982,7 +991,16 @@
   };
 
   /** 按多边形从底图裁出新部件 */
+  /** 多边形至少需要 3 个有效顶点才能构成裁切区域。作为公共引擎 API，
+   *  空 / 退化输入必须安全降级而不是抛 TypeError（UI 虽有守卫，导出脚本与外部
+   *  调用不受其约束）。 */
+  function validPolygon(poly) {
+    return Array.isArray(poly) && poly.length >= 3 && poly.every(function (p) {
+      return Array.isArray(p) && isFinite(p[0]) && isFinite(p[1]);
+    });
+  }
   E.cutPolygon = function (baseSrc, polygon, w, h) {
+    if (!validPolygon(polygon)) return Promise.resolve(E.layer(w, h, function () {}));
     return E.loadImage(baseSrc).then(function (im) {
       return E.layer(w, h, function (x) {
         x.drawImage(im, 0, 0, w, h);
@@ -994,8 +1012,9 @@
     });
   };
 
-  /** 从底图擦除多边形区域（新增独立部件时避免重影） */
+  /** 从底图擦除多边形区域（新增独立部件时避免重影）。无效多边形返回未擦除的底图。 */
   E.erasePolygon = function (baseSrc, polygon, w, h) {
+    if (!validPolygon(polygon)) return E.loadImage(baseSrc);
     return E.loadImage(baseSrc).then(function (im) {
       return E.layer(w, h, function (x) {
         x.drawImage(im, 0, 0, w, h);

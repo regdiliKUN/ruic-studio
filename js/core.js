@@ -127,6 +127,12 @@
     s = s.replace(/^[A-Za-z]:/, '').replace(/^\/+/, '');
     s = s.split('/').filter(function (seg) { return seg && seg !== '.' && seg !== '..'; }).join('/');
     s = s.replace(/[^\w.\-\/\u4e00-\u9fa5]/g, '_');
+    // 读侧拒绝任何含 '..' 的名字，写侧必须保证规范化结果读得回来（写读对称）。
+    // 连续点（如文件名 '...' 或 '..' 残留）折叠为下划线，避免自产包被自己拒绝。
+    while (s.indexOf('..') >= 0) s = s.replace(/\.\./g, '_');
+    s = s.replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
+    // ZIP 本地头用 Uint16 存 nameLen，超长名字会截断成损坏包；截到 240 字符足够表达任意素材名。
+    if (s.length > 240) s = s.slice(0, 240);
     return s || 'entry.bin';
   }
   ZIP.cleanName = cleanZipName; // 导出包里给音频等附加资源复用同一套路径规范

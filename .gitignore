@@ -13,3 +13,6 @@ Thumbs.db
 
 # 本地打包产物（发给朋友的 zip 放在工作区根目录，不入仓库）
 *.zip
+
+# 本地构建出的 Windows 单文件 EXE（由 tools/build-exe.mjs 从源码重建）
+RuiCStudio.exe

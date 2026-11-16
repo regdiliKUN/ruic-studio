@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -63,4 +63,12 @@ export async function checkServer() {
     child.kill('SIGTERM');
   }
   return { passed, failed };
+}
+
+/* 直接运行时输出可机读结论，供 tools/verify.mjs 调用；被 import 时不触发。 */
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const { passed, failed } = await checkServer();
+  console.log('SERVER TESTS PASS ' + passed.length + '/' + (passed.length + failed.length));
+  failed.forEach(f => console.log('  - ' + f));
+  if (failed.length) process.exitCode = 1;
 }
