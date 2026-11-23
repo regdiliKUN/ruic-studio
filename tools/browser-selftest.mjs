@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { build } from '../build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.RUIC_PORT || 8797);
@@ -62,9 +63,13 @@ function connectWS(url) {
         if (len0 === 126) { if (buf.length < 4) break; len = buf.readUInt16BE(2); off = 4; }
         else if (len0 === 127) { if (buf.length < 10) break; len = Number(buf.readBigUInt64BE(2)); off = 10; }
         if (buf.length < off + len) break;
+        // 必须先用「当前帧」的首字节判断 opcode——buf 一旦切片就会指向下一帧。
+        // 旧实现切完片再读 buf[0]，关闭帧(0x8)被误当 JSON 解析，偶发 CDP 握手后异常。
+        const opcode = buf[0] & 0x0f;
         const payload = buf.slice(off, off + len).toString();
         buf = buf.slice(off + len);
-        if ((buf[0] & 0x0f) === 0x8) continue;
+        if (opcode === 0x8) { sock.end(); return; } // 收到关闭帧主动断开
+        if (opcode !== 0x1) continue; // 只处理文本帧，忽略 ping/pong/binary
         try {
           const msg = JSON.parse(payload);
           for (const fn of listeners.slice()) fn(msg);
@@ -92,6 +97,16 @@ function connectWS(url) {
       });
     }
     const api = { send, close: () => sock.end() };
+    // 每个请求带超时：浏览器崩溃 / CDP 卡死时拒绝 Promise，让自检失败而非永久挂起。
+    const SEND_TIMEOUT = 15000;
+    const origSend = api.send;
+    api.send = function (method, params) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('CDP 调用超时：' + method)), SEND_TIMEOUT);
+        origSend(method, params).then(v => { clearTimeout(timer); resolve(v); },
+          e => { clearTimeout(timer); reject(e); });
+      });
+    };
   });
 }
 function requireSsl() { return require('node:tls'); }
@@ -124,6 +139,9 @@ async function waitTitle(ws, pattern, timeoutMs) {
 }
 
 async function main() {
+  // 无论是否已有服务在跑，先重建内嵌引擎：已有服务启动时不会重建，
+  // 否则改了 engine.js 后自检仍在跑旧的 engine-source.js（假绿）。
+  build();
   const chrome = findChrome();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ruic-cdp-'));
   let server = null, browser = null;

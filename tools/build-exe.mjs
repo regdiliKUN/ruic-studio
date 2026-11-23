@@ -14,9 +14,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TOOLS = path.join(ROOT, 'tools');
 const ENTRY = path.join(TOOLS, 'sea-entry.js');
 const OUT = path.join(ROOT, process.platform === 'win32' ? 'RuiCStudio.exe' : 'RuiCStudio-bin');
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ruic-sea-'));
-const CONFIG = path.join(TMP, 'sea-config.json');
-const BLOB = path.join(TMP, 'sea-prep.blob');
+const CONFIG_NAME = 'sea-config.json';
+const BLOB_NAME = 'sea-prep.blob';
+let TMP, CONFIG, BLOB; // 在 main() 内初始化，避免模块加载阶段创建临时目录后异常退出残留
 
 function nodeExe() {
   return process.execPath; // 用当前 Node 运行时作为 SEA 宿主
@@ -53,6 +53,9 @@ function main() {
   console.log('✦ 构建 RuiC Studio 可执行文件（Node SEA）');
   if (!fs.existsSync(ENTRY)) { console.error('缺少入口：' + ENTRY); process.exitCode = 1; return; }
   try {
+    TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ruic-sea-'));
+    CONFIG = path.join(TMP, CONFIG_NAME);
+    BLOB = path.join(TMP, BLOB_NAME);
     // 1) 先同步内嵌引擎，保证 EXE 旁边资源与编辑器一致
     run(process.execPath, ['build.mjs']);
 
@@ -64,22 +67,33 @@ function main() {
     run(process.execPath, ['--experimental-sea-config', CONFIG]);
     if (!fs.existsSync(BLOB)) throw new Error('SEA blob 未生成');
 
-    // 4) 复制宿主可执行文件到输出路径
-    fs.copyFileSync(nodeExe(), OUT);
-    if (process.platform !== 'win32') fs.chmodSync(OUT, 0o755);
+    // 4) 复制到临时目标，成功后再原子替换 OUT。
+    //    旧实现直接 copyFileSync 到 OUT：注入失败时会先摧毁原有可用 EXE，
+    //    再留下一个与 node.exe 等长的裸可执行文件（名字却叫 RuiCStudio.exe）。
+    const TMP_EXE = path.join(TMP, 'staged-' + path.basename(OUT));
+    fs.copyFileSync(nodeExe(), TMP_EXE);
+    if (process.platform !== 'win32') fs.chmodSync(TMP_EXE, 0o755);
 
-    // 5) 注入 blob
-    if (!inject(OUT, BLOB)) { process.exitCode = 1; return; }
+    // 5) 注入 blob 到临时副本
+    if (!inject(TMP_EXE, BLOB)) { process.exitCode = 1; return; }
 
     // 6) Windows 下替换图标（若 rcedit 可用，非必需）
     const ico = path.join(ROOT, 'RuiCStudio.ico');
     if (process.platform === 'win32' && fs.existsSync(ico)) {
       const rcedit = path.join(ROOT, 'node_modules', '.bin', 'rcedit' + extForExe());
       if (fs.existsSync(rcedit)) {
-        try { run(rcedit, [OUT, '--set-icon', ico]); } catch (e) { console.log('  （跳过图标替换：rcedit 不可用）'); }
+        try { run(rcedit, [TMP_EXE, '--set-icon', ico]); } catch (e) { console.log('  （跳过图标替换：rcedit 不可用）'); }
       }
     }
 
+    // 全部步骤成功才原子替换：Windows 上 renameSync 目标存在会失败，先移走旧的
+    try {
+      if (fs.existsSync(OUT)) fs.renameSync(OUT, path.join(TMP, 'old-' + path.basename(OUT)));
+      fs.renameSync(TMP_EXE, OUT);
+    } catch (e) {
+      // 跨盘符 rename 可能失败（TMP 与 OUT 不同盘），退回复制 + 保留旧文件
+      fs.copyFileSync(TMP_EXE, OUT);
+    }
     const size = (fs.statSync(OUT).size / 1024 / 1024).toFixed(1);
     console.log('✓ 已生成 ' + path.basename(OUT) + '（' + size + ' MB）');
     console.log('  将本 EXE 与 index.html / js / css / docs / player.html 放在同一目录；');
@@ -88,7 +102,7 @@ function main() {
     console.error('构建失败：' + (e && e.message ? e.message : e));
     process.exitCode = 1;
   } finally {
-    try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) { /* 忽略清理失败 */ }
+    try { if (TMP) fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) { /* 忽略清理失败 */ }
   }
 }
 main();

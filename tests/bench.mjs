@@ -1,60 +1,61 @@
-/* RuiC Studio · 渲染热路径基准（node tests/bench.mjs）
- * cold* = 强制失效缓存（等价优化前行为），warm* = 缓存命中，便于量化每轮性能改动。
+/* RuiC Studio · 渲染热路径基准（可选）
+ * 运行：node tests/bench.mjs
+ * 说明：绝对毫秒受 JIT 预热 / 机器负载影响，不可跨环境比较；
+ *       应比较「同一次运行内」的冷热对照与透明短路差值。
  */
-import { createStudio } from './harness.mjs';
+import { createEnv } from './harness.mjs';
 
-const ctx = createStudio();
-const LF = ctx.LF, E = LF.engine;
-const p = LF.project;
-const N = 30000;
+const env = createEnv();
+const { LF } = env;
+const E = LF.engine;
+const p = LF.createDemoProject();
 
-function time(fn, n) {
+function bench(name, fn, warmup, iter) {
+  warmup = warmup == null ? 200 : warmup;
+  iter = iter == null ? 1500 : iter;
+  for (let i = 0; i < warmup; i++) fn();
   const t0 = process.hrtime.bigint();
-  for (let i = 0; i < n; i++) fn(i);
-  return Math.round(Number(process.hrtime.bigint() - t0) / 1e5) / 10; // ms，1 位小数
-}
-/** 5 次取最小值，压掉 JIT / GC 噪声，让跨轮对比有意义 */
-function best(fn, n) {
-  let m = Infinity;
-  for (let k = 0; k < 5; k++) { const ms = time(fn, n); if (ms < m) m = ms; }
-  return m;
+  for (let i = 0; i < iter; i++) fn();
+  const t1 = process.hrtime.bigint();
+  const ms = Number(t1 - t0) / 1e6;
+  console.log('  ' + name.padEnd(20) + ms.toFixed(1) + ' ms  (' + iter + 'x)');
+  return ms;
 }
 
-// cold：乱序数组（等价旧实现每帧 slice().sort()）；warm：工程里真实的有序关键点
-const cKeys = [{ p: 1, v: 1 }, { p: .5, v: 0 }, { p: 0, v: -1 }];
-const coldCurve = best(i => { cKeys._sorted = null; E.curve(cKeys, (i % 100) / 100, 'linear'); }, N);
-const oKeys = [{ p: 0, v: -1 }, { p: .5, v: 0 }, { p: 1, v: 1 }];
-const warmCurve = best(i => E.curve(oKeys, (i % 100) / 100, 'linear'), N);
+async function main() {
+  console.log('RuiC Studio 热路径基准（相对值参考）');
+  const curve = [{ p: 0, v: -1 }, { p: 0.5, v: 0 }, { p: 1, v: 1 }];
+  bench('curveCold', () => E.curve(curve.slice(), 0.37, 'smooth'), 0, 400);
+  const curveHot = curve.slice();
+  bench('curveWarm', () => E.curve(curveHot, 0.37, 'smooth'), 500, 3000);
 
-const tKeys = [{ t: 2, v: 1 }, { t: 0, v: 0 }, { t: 1, v: .5 }];
-const coldTrack = best(i => { tKeys._sortedT = null; E.trackValue(tKeys, (i % 200) / 100); }, N);
-const oTrack = [{ t: 0, v: 0 }, { t: 1, v: .5 }, { t: 2, v: 1 }];
-const warmTrack = best(i => E.trackValue(oTrack, (i % 200) / 100), N);
+  const track = [{ t: 0, v: 0 }, { t: 1, v: 1 }, { t: 2, v: 0 }];
+  bench('trackWarm', () => E.trackValue(track, 0.63), 500, 3000);
 
-const runtime = { time: 1.2, motion: p.motions[0], events: p.events, live: { ParamMouthOpen: .4 } };
-const resolveMs = best(i => E.resolve(p, Object.assign({}, runtime, { time: (i % 400) / 100 })), 1500);
-const solveMs = best(() => E.solve(p, E.resolve(p, runtime)), 1500);
+  const values = E.resolve(p, { time: 1 });
+  bench('resolve×1500', () => E.resolve(p, { time: 1 }), 200, 1500);
+  bench('solve×1500', () => E.solve(p, values), 200, 1500);
 
-const c = ctx.document.createElement('canvas');
-const cc = c.getContext('2d');
-const r = new E.Renderer(); r.prepare(p);
-const v = E.resolve(p, runtime);
-const drawMs = best(i => {
-  if (c._drawCalls) c._drawCalls.length = 0;
-  r.draw(cc, p, v, {});
-}, 300);
+  await LF.renderer.cache.ready(p);
+  const cv = env.document.createElement('canvas');
+  const ctx = cv.getContext('2d');
+  bench('draw×300', () => LF.renderer.draw(ctx, p, values, {}), 30, 300);
 
-// 9/10 图层被压到完全透明：优化前仍会走完整绘制链，耗时≈drawMs
-const pT = JSON.parse(JSON.stringify(p));
-pT.parts.forEach((q, i) => { if (i < pT.parts.length - 1) q.opacity = 0; });
-const drawTransparentMs = best(() => {
-  if (c._drawCalls) c._drawCalls.length = 0;
-  r.draw(cc, pT, v, {});
-}, 300);
-
-console.log(JSON.stringify({
-  curveColdMs: coldCurve, curveWarmMs: warmCurve,
-  trackColdMs: coldTrack, trackWarmMs: warmTrack,
-  resolve1500Ms: resolveMs, solve1500Ms: solveMs,
-  draw300Ms: drawMs, drawTransparent300Ms: drawTransparentMs
-}));
+  const pTransparent = JSON.parse(JSON.stringify(p));
+  pTransparent.parts.forEach(part => { part.opacity = 0; });
+  LF.renderer.cache.prepare && LF.renderer.cache.prepare(pTransparent);
+  const vT = E.resolve(pTransparent, {});
+  const drawT = bench('drawTransparent×300', () => LF.renderer.draw(ctx, pTransparent, vT, {}), 30, 300);
+  ctx.drawImageCalls.length = 0;
+  const drawN = bench('draw×300(again)', () => LF.renderer.draw(ctx, p, values, {}), 30, 300);
+  // 分别报告两种场景的 drawImage 次数：此前只清一次计数却打印最后一段（非透明）的调用数，
+  // 标签写"透明短路"会误导读者以为透明场景也在画图层。
+  const normalCalls = ctx.drawImageCalls.length;
+  ctx.drawImageCalls.length = 0;
+  LF.renderer.draw(ctx, pTransparent, vT, {});
+  const transparentCalls = ctx.drawImageCalls.length;
+  console.log('  ' + 'drawImage 次数'.padEnd(18) + '正常=' + normalCalls + '  透明=' + transparentCalls + '（透明应为 0）');
+  console.log('  ' + '透明短路耗时比'.padEnd(17) + (drawN > 0 ? (drawT / drawN * 100).toFixed(0) : '—') + '%（透明/正常，越低越好）');
+  console.log('  提示：drawTransparent 应显著快于 draw（透明图层短路），curveWarm 应远快于 curveCold（缓存）。');
+}
+main().catch(e => { console.error(e); process.exitCode = 1; });

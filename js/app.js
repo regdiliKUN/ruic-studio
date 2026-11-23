@@ -3,11 +3,22 @@
   'use strict';
   var LF = window.LF, U = LF.utils, E = LF.engine;
   LF.renderer = new E.Renderer();
+  // 异步解码完成也要触发重绘（静态帧跳过 resolve 后，需要显式脏标记才能更新画面）
+  LF.renderer.cache.onDecoded = function () { if (LF.requestRender) LF.requestRender(); };
   LF.runtime = { time: 0, motion: null, events: [], live: {} };
   LF.getValues = function () { return E.resolve(LF.project, LF.runtime); };
+  var lastValues = null; // 静态帧复用上次求值结果
 
   var frameCount = 0, drawCount = 0, lastNow = 0, lastAutoSave = 0;
   var dirtyRender = true, lastSig = '';
+  var timelineClock = null; // 延迟到首帧用真实 now 初始化（E.Clock 统一绝对时间基准）
+  /** 外部（用户拖动 / 动作切换）设置时间轴的唯一入口：同步 st.time 与统一时钟，
+   *  否则下一帧 clock.tick 会把旧的时间基准加回来，出现「拖了又跳回去」。 */
+  LF.seekTime = function (t) {
+    LF.state.time = t;
+    if (timelineClock) timelineClock.seek(t, performance.now() / 1000);
+    LF.requestRender();
+  };
   /** 外部改动（编辑、切换视图、缩放、素材解码）主动标记需要重绘 */
   LF.requestRender = function () { dirtyRender = true; };
   window.__LF_RENDER_STATS = { frames: 0, draws: 0 };
@@ -34,19 +45,36 @@
       LF.bus.on(evt, LF.requestRender);
     });
     window.addEventListener('resize', function () { LF.shell.fitStage(); LF.requestRender(); });
+    // 离屏时停止 rAF：后台标签页本就被节流，主动暂停可省电并避免回到前台时的时间跳变
+    // 单一 rafId：快速隐藏→恢复时，隐藏前已排队的回调可能还没执行，若恢复再排一个
+    // 就会出现两个并行帧循环（CPU 翻倍）。切换前一律 cancel 掉挂起的那一帧。
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        LF.state.hiddenPaused = true;
+        if (rafId != null) { cancelAnimationFrame(rafId); rafId = null; }
+      } else if (LF.state.hiddenPaused) {
+        LF.state.hiddenPaused = false;
+        if (timelineClock) timelineClock.resume(performance.now() / 1000);
+        LF.requestRender();
+        if (rafId == null) scheduleFrame();
+      }
+    });
     window.addEventListener('keydown', function (e) {
       var tag = (e.target.tagName || '').toLowerCase();
       var typing = tag === 'input' || tag === 'textarea' || tag === 'select';
+      // 输入控件内的 Ctrl+Z / Ctrl+S 必须交给浏览器原生处理：
+      // 否则在工程名输入框里撤销文字会变成撤销整个工程，且原生文本撤销失效。
+      if (typing) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault(); e.shiftKey ? LF.redo() : LF.undo(); return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); LF.saveLocal(); return; }
-      if (typing) return;
       if (e.code === 'Space') { e.preventDefault(); LF.motion.toggle(); return; }
       if (/^[1-6]$/.test(e.key)) LF.setStep(Number(e.key));
     });
     window.addEventListener('beforeunload', function () {
       if (LF.state.dirty) LF.persistLocal(true);
+      if (LF.motion && LF.motion.disposeAudio) LF.motion.disposeAudio();
     });
   }
 
@@ -61,37 +89,57 @@
     LF.shell.refreshLight();
   }
 
+  // 单一帧调度器：记录挂起 id，避免隐藏→恢复或多次启动造成并行 rAF 循环
+  var rafId = null;
+  function scheduleFrame(force) {
+    if (rafId == null && (force || !LF.state.staticMode)) rafId = requestAnimationFrame(frame);
+  }
   function frame() {
+    rafId = null; // 本帧已消费，允许下一次调度
     var now = performance.now() / 1000;
-    var dt = lastNow ? Math.min(.05, now - lastNow) : .016;
+    if (!timelineClock) timelineClock = new E.Clock(now);
     lastNow = now;
     frameCount++;
     var p = LF.project, st = LF.state;
 
+    var limit = p.timeline.duration || 10;
     if (st.playing) {
-      st.time += dt;
+      timelineClock.resume(now);
+      st.time = timelineClock.tick(now);
       // 统一按时间轴周期循环：原来按动作时长循环会让时间轴后半段的事件永远触发不了
-      var limit = p.timeline.duration || 10;
       if (st.time >= limit) {
-        if (p.settings.loop) { st.time = 0; LF.motion.syncAudio(); }
-        else { st.time = limit; LF.motion.pause(); }
+        if (p.settings.loop) {
+          st.time = st.time % limit;
+          timelineClock.seek(st.time, now); // 循环后重设基准，避免 pausedTotal 累积漂移
+          LF.motion.syncAudio();
+        } else { st.time = limit; LF.motion.pause(); }
       }
+    } else {
+      timelineClock.pause(now);
     }
     applyTryParam(now);
-    var motion = st.activeMotion ? p.motions.filter(function (x) { return x.id === st.activeMotion; })[0] : null;
-    LF.runtime = {
-      time: st.time,
-      motionTime: motion ? E.trackTime(motion, st.time) : null,
-      motion: motion,
-      events: p.events,
-      live: LF.motion.computeLive(now)
-    };
-    var values = LF.getValues();
+    // 静止阶段（①–③ 且未播放）无实时驱动时，跳过逐帧 E.resolve：
+    // 参数编辑已通过 change/param 事件置 dirtyRender，签名只需参数值快照即可判定重绘。
+    var liveMode = st.step >= 4 || st.playing || st.forceLive || !!st.tryParam;
+    var values;
+    if (liveMode || dirtyRender || !lastValues) {
+      var motion = st.activeMotion ? p.motions.filter(function (x) { return x.id === st.activeMotion; })[0] : null;
+      LF.runtime = {
+        time: st.time,
+        motionTime: motion ? E.trackTime(motion, st.time) : null,
+        motion: motion,
+        events: p.events,
+        live: LF.motion.computeLive(now)
+      };
+      values = LF.getValues();
+      lastValues = values;
+    } else {
+      values = lastValues;
+    }
     var canvas = U.$('#avatar'), ctx = canvas.getContext('2d');
     var ov = U.$('#overlay'), ox = ov.getContext('2d');
 
-    // 静止阶段（①–③ 且未播放）只在签名变化时重绘；实时驱动阶段仍逐帧动画
-    var liveMode = st.step >= 4 || st.playing || st.forceLive || !!st.tryParam;
+    // 静止阶段只在签名变化时重绘；实时驱动阶段仍逐帧动画
     var sig = liveMode ? null : renderSignature(p, st, values);
     var need = liveMode || dirtyRender || sig !== lastSig;
     if (need) {
@@ -152,8 +200,9 @@
         LF.toast('本机自动保存失败（空间不足），请导出 .yxavatar 角色包备份', 'warn');
       }
     }
-    if (!LF.state.staticMode) requestAnimationFrame(frame);
-    else if (frameCount < 120 && !window.__LF_RENDER_OK) requestAnimationFrame(frame);
+    if (LF.state.hiddenPaused) return; // 离屏时不再排下一帧，等 visibilitychange 恢复
+    if (!LF.state.staticMode) scheduleFrame();
+    else if (frameCount < 120 && !window.__LF_RENDER_OK) scheduleFrame(true);
   }
 
   /* 自动化自检：?selftest=1 时逐项验证核心链路，结果写进页面标题 */
@@ -223,14 +272,18 @@
       ok('pack-manifest', names.indexOf('manifest.json') >= 0);
       ok('pack-project', names.indexOf('project.json') >= 0);
       ok('pack-player', names.indexOf('player.html') >= 0);
-      ok('pack-readme', names.indexOf('README.txt') >= 0);
+      // buildPackage 的 data 是字符串（zip.write 接受 string），zip.read 结果才是字节
+      ok('pack-readme', names.indexOf('README.txt') >= 0 &&
+        String(pkg.files.filter(function (f) { return f.name === 'README.txt'; })[0].data).length > 40);
+      ok('pack-player-content', String(pkg.files.filter(function (f) { return f.name === 'player.html'; })[0].data).indexOf('LF.engine') > 0);
       ok('pack-parts', names.filter(function (n) { return n.indexOf('parts/') === 0; }).length >= p.parts.length);
       var zp = LF.zip.read(await LF.zip.write(pkg.files).arrayBuffer());
       ok('pack-zip-roundtrip', JSON.parse(U.bytesText(zp['manifest.json'])).parts === p.parts.length && JSON.parse(U.bytesText(zp['project.json'])).format === 'ruic-studio-project');
       ok('pack-preview-png', zp['preview.png'] && zp['preview.png'][0] === 0x89 && zp['preview.png'][1] === 0x50);
       for (var s = 1; s <= 6; s++) {
         var htmlPanel = (LF.panels[s] && LF.panels[s].render()) || '';
-        ok('panel-' + s, htmlPanel.length > 120);
+        // 只查长度会让 130 字符的空白/错误占位假通过：同时要求含至少一个带 class 的 DOM 节点
+        ok('panel-' + s, htmlPanel.length > 120 && /<[a-z]+[^>]*class="[^"]+"/i.test(htmlPanel));
       }
       // 单图自动分层：造一张带三个暗斑的测试图
       var test = document.createElement('canvas'); test.width = test.height = 256;
@@ -275,6 +328,17 @@
     });
     LF.state.staticMode = new URLSearchParams(location.search).has('static'); // 静态模式供自动化截图
     var saved = LF.loadLocal();
+    // 存档损坏时先把原文另存为备份键，再载入示例；否则 25s 后自动保存会用示例覆盖
+    // 掉最后一次数据，用户连人工抢救的机会都没有。
+    if (LF.state.localLoadCorrupt) {
+      try {
+        localStorage.setItem('ruic-studio-corrupt-' + Date.now(), LF.state.localLoadRaw);
+        LF.toast('本机存档损坏，已另存备份并载入示例角色', 'warn');
+      } catch (e) {
+        LF.toast('本机存档损坏且备份失败，请勿覆盖，先导出角色包', 'err');
+      }
+      LF.state.localLoadRaw = null;
+    }
     LF.shell.decorate();
     LF.studio.initStage();
     LF.motion.init();
@@ -287,7 +351,7 @@
     LF.studio.setTool('select'); // setProject 已经触发统一刷新，此处不再重复重建
     U.$('#timeline-panel').classList.add('collapsed');
     window.__RuiCStudio = LF;
-    requestAnimationFrame(frame);
+    scheduleFrame();
     document.title = 'RuiC Studio · READY';
     if (new URLSearchParams(location.search).has('selftest')) selftest();
     console.log('%c✦ RuiC Studio 已就绪', 'color:#8b7cff;font-weight:bold');

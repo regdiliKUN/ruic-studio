@@ -11,7 +11,6 @@
   E.clamp = function (v, a, b) { return v < a ? a : v > b ? b : v; };
   E.lerp = function (a, b, t) { return a + (b - a) * t; };
   E.smooth = function (t) { t = E.clamp(t, 0, 1); return t * t * (3 - 2 * t); };
-  E.round = function (v, n) { var p = Math.pow(10, n || 0); return Math.round(v * p) / p; };
   /** 把任意输入收敛为 [lo,hi] 内的有限数值；非有限值回退到 def / 区间中点 */
   E.clampNum = function (v, lo, hi, def) {
     var n = typeof v === 'number' ? v : Number(v);
@@ -42,9 +41,74 @@
   /** WebM 录制、角色包内播放器、纯净播放器过去各写一份公式，结果 WebM 缺视线跟随、
    *  缺自动眨眼、发丝少一个摆动分量，且「同一工程四处一致」根本无法验证。
    *  这里收敛为唯一实现：t 为动画时钟（秒），暂停时 t 不前进、眨眼自然定格。 */
+  /**
+   * 统一动画时钟：以真实经过时间推进，而不是每帧累加 min(.05, Δt)。
+   * 后台标签页 rAF 被节流到 1fps 时，旧累加每帧只走 0.05s，10 秒真实时间只前进 0.5s，
+   * 导致口型 / 动作与 WebM 录制（绝对时钟）完全不同步。这里改为绝对时间基准：
+   * t = (now - start) - pausedTotal，暂停期间的时间被扣除，恢复后继续。
+   * 单帧跳变上限 MAX_STEP 防止长时间挂起后一次跳过整段动画。
+   */
+  E.Clock = function (now, maxStep) {
+    this.start = now;
+    this.pausedAt = null;
+    this.pausedTotal = 0;
+    this.maxStep = maxStep == null ? 1.0 : maxStep;
+    this.last = now;
+    this.t = 0;
+  };
+  E.Clock.prototype.pause = function (now) {
+    if (this.pausedAt == null) {
+      var n = (now == null ? this.last : now);
+      if (!isFinite(n)) return;
+      this.pausedAt = n;
+    }
+  };
+  E.Clock.prototype.resume = function (now) {
+    if (this.pausedAt != null) {
+      var n = (now == null ? this.last : now);
+      if (!isFinite(n)) n = this.last; // 非有限时间戳不应把 pausedTotal 污染成 NaN
+      this.pausedTotal += n - this.pausedAt;
+      this.pausedAt = null;
+      this.last = n;
+    }
+  };
+  /** 把动画时间重置到 t（时间轴循环 / 用户拖动播放头时调用）。 */
+  E.Clock.prototype.seek = function (t, now) {
+    var n = (now == null ? this.last : now);
+    if (!isFinite(n)) n = this.last;
+    t = isFinite(t) ? t : 0;
+    var wasPaused = this.pausedAt != null;
+    this.pausedTotal = 0;
+    // seek 不应改变暂停语义：原本暂停的时钟 seek 后仍应保持暂停，
+    // 否则用户在暂停态拖动播放头会让画面自己往前走。
+    this.pausedAt = wasPaused ? n : null;
+    this.start = n - t;
+    this.last = n;
+    this.t = t;
+  };
+  /** 推进到 now，返回动画时间 t（秒）。 */
+  E.Clock.prototype.tick = function (now) {
+    // 非有限时间戳会把 t 永久污染成 NaN，导致所有参数求值与导出静默退化。
+    // 忽略这一帧，返回上一次有效值。
+    if (!isFinite(now)) return this.t;
+    this.last = now;
+    if (this.pausedAt != null) return this.t;
+    var raw = (now - this.start) - this.pausedTotal;
+    // 单帧跳变上限：长时间挂起 / 断点恢复后只前进 maxStep 秒，不让动画一次跳过整段。
+    if (raw - this.t > this.maxStep) {
+      this.start += (raw - this.t) - this.maxStep;
+      raw = this.t + this.maxStep;
+    }
+    if (raw < this.t) raw = this.t;
+    this.t = raw;
+    return this.t;
+  };
+
   E.BLINK_START = 2.2;
   E.BLINK_CYCLE = 4.1;
   E.BLINK_LEN = .16;
+  /** 麦克风 RMS→电平系数：工作台与两个播放器必须共用，否则预览比成品响 5% */
+  E.MIC_GAIN = 4.2;
   /** 确定性眨眼节拍：同一 t 在录制与播放中必然得到同一结果，可离线回归；
    *  每个周期按序号做确定性抖动，避免固定节拍显得机械，又不引入随机序列漂移。 */
   E.blinkActive = function (t) {
@@ -71,9 +135,11 @@
       live.ParamEyeLOpen = .04; live.ParamEyeROpen = .04;
     }
     var mic = Number(o.micLevel) || 0;
-    if (mic > .005) {
-      var mg = mic * E.clampNum(S.lipSyncGain, 0, 10, 1.5);
-      if (mg > .005) live.ParamMouthOpen = mg;
+    var mg = mic * E.clampNum(S.lipSyncGain, 0, 10, 1.5);
+    // 麦克风电平与乘增益后的值都必须越过门限才用 mic；否则回退到离线配音包络。
+    // 旧实现只看 mic>.005，弱信号乘 gain 后落到 .005 以下时既不发声也不对口型。
+    if (mic > .005 && mg > .005) {
+      live.ParamMouthOpen = mg;
     } else {
       var vl = E.voiceLevel(project, t, S.lipSyncGain);
       if (vl > .005) live.ParamMouthOpen = vl;
@@ -85,6 +151,14 @@
     return bg === 'green' ? '#00b140' : bg === 'white' ? '#ffffff'
       : bg === 'dark' ? '#101420' : null;
   };
+  /** URL 参数 bg 的安全解析：只接受白名单关键字或 #RRGGBB(AA)，拒绝 url()/表达式，
+   *  避免外部链接追踪或 CSS 注入。返回 null 表示保持默认透明。 */
+  E.safeBackgroundCss = function (bg) {
+    if (bg === 'checker') return 'checker';
+    if (bg === 'white' || bg === 'dark' || bg === 'green' || bg === 'transparent') return bg;
+    if (typeof bg === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(bg)) return bg;
+    return null;
+  };
 
   /** 参数的合法边界（容忍损坏工程里的 NaN / 反向范围） */
   function paramBounds(p) {
@@ -93,43 +167,36 @@
     return { lo: lo, hi: hi, def: isFinite(p.def) ? p.def : (lo + hi) / 2 };
   }
 
-  /** 关键点排序缓存：结果挂在原数组的非枚举属性上，不进入 JSON 序列化。
-   *  用户原地拖动控制点改变顺序时，用 O(n) 有序性检查发现并自动重排。 */
+  /** 关键点排序：结果挂在原数组的非枚举属性上，不进入 JSON 序列化。
+   *  关键点数量很少（通常 2–8 个），有序时直接复用原数组；
+   *  无序时每次现排——不缓存排序结果，因为元素被原地替换（拖拽控制点、
+   *  导入新动作）后长度和有序性都可能不变，缓存会返回指向旧对象的陈旧排列。 */
   function sortedBy(arr, field, tag) {
-    // 默认绑定 / 预设动作的关键点天然有序：直接复用原数组，零分配零排序
     var ordered = true;
     for (var i = 1; i < arr.length; i++) {
       if (arr[i - 1][field] > arr[i][field]) { ordered = false; break; }
     }
     if (ordered) return arr;
-    var cached = arr[tag];
-    if (cached && cached.length === arr.length) {
-      var cOrdered = true;
-      for (var j = 1; j < cached.length; j++) {
-        if (cached[j - 1][field] > cached[j][field]) { cOrdered = false; break; }
-      }
-      if (cOrdered) return cached;
-    }
-    var pts = arr.slice().sort(function (a, b) { return a[field] - b[field]; });
-    try {
-      Object.defineProperty(arr, tag, { value: pts, writable: true, configurable: true, enumerable: false });
-    } catch (e) { arr[tag] = pts; }
-    return pts;
+    return arr.slice().sort(function (a, b) { return a[field] - b[field]; });
   }
 
   /** 绑定曲线求值：keys = [{p:0..1, v:-1..1}] */
+  /** 脏工程里的 NaN/Infinity 数值必须收敛，否则 translate(NaN) 会让整块部件消失 */
+  function finite(v, fallback) { return isFinite(v) ? v : (fallback || 0); }
+
   E.curve = function (keys, t, easing) {
     if (!keys || !keys.length) return 0;
     var pts = sortedBy(keys, 'p', '_sorted');
-    t = E.clamp(t, 0, 1);
-    if (t <= pts[0].p) return pts[0].v;
-    if (t >= pts[pts.length - 1].p) return pts[pts.length - 1].v;
+    t = E.clamp(finite(t), 0, 1);
+    if (t <= pts[0].p) return finite(pts[0].v);
+    if (t >= pts[pts.length - 1].p) return finite(pts[pts.length - 1].v);
     for (var i = 0; i < pts.length - 1; i++) {
       var a = pts[i], b = pts[i + 1];
-      if (t >= a.p && t <= b.p) {
-        var u = b.p === a.p ? 0 : (t - a.p) / (b.p - a.p);
+      var ap = finite(a.p), bp = finite(b.p);
+      if (t >= ap && t <= bp) {
+        var u = bp === ap ? 0 : (t - ap) / (bp - ap);
         if (easing === 'smooth') u = E.smooth(u);
-        return E.lerp(a.v, b.v, u);
+        return E.lerp(finite(a.v), finite(b.v), u);
       }
     }
     return 0;
@@ -139,13 +206,15 @@
   E.trackValue = function (keys, time) {
     if (!keys || !keys.length) return null;
     var pts = sortedBy(keys, 't', '_sortedT');
-    if (time <= pts[0].t) return pts[0].v;
-    if (time >= pts[pts.length - 1].t) return pts[pts.length - 1].v;
+    var tm = finite(time);
+    if (tm <= pts[0].t) return finite(pts[0].v);
+    if (tm >= pts[pts.length - 1].t) return finite(pts[pts.length - 1].v);
     for (var i = 0; i < pts.length - 1; i++) {
       var a = pts[i], b = pts[i + 1];
-      if (time >= a.t && time <= b.t) {
-        var u = b.t === a.t ? 0 : (time - a.t) / (b.t - a.t);
-        return E.lerp(a.v, b.v, E.smooth(u));
+      var at = finite(a.t), bt = finite(b.t);
+      if (tm >= at && tm <= bt) {
+        var u = bt === at ? 0 : (tm - at) / (bt - at);
+        return E.lerp(finite(a.v), finite(b.v), E.smooth(u));
       }
     }
     return pts[pts.length - 1].v;
@@ -157,8 +226,10 @@
   E.paramMap = function (project) {
     var m = paramMapCache.get(project);
     if (m) return m;
-    m = {};
-    (project.params || []).forEach(function (p) { m[p.id] = p; });
+    m = Object.create(null);
+    (project.params || []).forEach(function (p) {
+      if (p && typeof p.id === 'string' && p.id !== '__proto__') m[p.id] = p;
+    });
     paramMapCache.set(project, m);
     return m;
   };
@@ -211,7 +282,7 @@
     if (time != null && !isFinite(time)) time = null;
     var mt = runtime.motionTime;
     if (mt != null && !isFinite(mt)) mt = null;
-    var map = E.paramMap(project), values = {};
+    var map = E.paramMap(project), values = Object.create(null);
     (project.params || []).forEach(function (p) {
       var bd = paramBounds(p);
       var raw = typeof p.value === 'number' ? p.value : bd.def;
@@ -230,7 +301,17 @@
         if (v != null) values[tr.param] = v;
       });
     }
-    (runtime.events || []).forEach(function (ev) {
+    // 事件是本帧显式的一次性动作，优先级应高于持续的环境动画（呼吸 / 视线 / 口型 / 摇摆）。
+    // 记录被事件触及的参数，live 层只补写未被触及的键，否则事件贡献会被静默抹掉。
+    var eventTouched = Object.create(null);
+    // 同刻事件的叠加顺序必须与数组顺序无关，否则用户调一下时间轴上的事件顺序
+    // 结果就变了。固定优先级：覆盖类（expression/blink）先，叠加类（tilt/sway/nod）后。
+    var EVENT_ORDER = { blink: 0, expression: 1, tilt: 2, sway: 2, nod: 2 };
+    var orderedEvents = (runtime.events || []).slice().sort(function (a, b) {
+      return (EVENT_ORDER[a && a.type] == null ? 3 : EVENT_ORDER[a.type]) -
+             (EVENT_ORDER[b && b.type] == null ? 3 : EVENT_ORDER[b.type]);
+    });
+    orderedEvents.forEach(function (ev) {
       if (time == null || !ev || typeof ev !== 'object') return;
       // 损坏工程里的非有限字段一律整条跳过：回退成默认值会凭空造出一次动作，
       // 用户只会看到「莫名其妙动了一下」，比忽略更难排查。
@@ -253,25 +334,30 @@
         var ro = E.clampNum(values.ParamEyeROpen, 0, 1, 1);
         values.ParamEyeLOpen = E.clamp(lo * (1 - pulse * 1.15 * amt), 0, 1);
         values.ParamEyeROpen = E.clamp(ro * (1 - pulse * 1.15 * amt), 0, 1);
+        eventTouched.ParamEyeLOpen = eventTouched.ParamEyeROpen = true;
       } else if (ev.type === 'tilt') {
         values.ParamAngleZ = (values.ParamAngleZ || 0) + pulse * (evv == null ? 8 : evv);
+        eventTouched.ParamAngleZ = true;
       } else if (ev.type === 'sway') {
         values.ParamSway = (values.ParamSway || 0) + pulse * (evv == null ? .8 : evv);
+        eventTouched.ParamSway = true;
       } else if (ev.type === 'nod') {
         values.ParamAngleY = (values.ParamAngleY || 0) + pulse * (evv == null ? 9 : evv);
+        eventTouched.ParamAngleY = true;
       } else if (ev.type === 'expression' && ev.expressionId) {
         var ex = (project.expressions || []).filter(function (x) { return x.id === ev.expressionId; })[0];
         if (ex) {
           var amt = E.clampNum(evv == null ? 1 : evv, 0, 1, 1);
           Object.keys(ex.values || {}).forEach(function (k) {
             if (values[k] !== undefined) values[k] = E.lerp(values[k], ex.values[k], pulse * amt);
+            eventTouched[k] = true;
           });
         }
       }
     });
     if (runtime.live) {
       Object.keys(runtime.live).forEach(function (k) {
-        if (values[k] !== undefined) values[k] = runtime.live[k];
+        if (values[k] !== undefined && !eventTouched[k]) values[k] = runtime.live[k];
       });
     }
     Object.keys(values).forEach(function (k) {
@@ -292,7 +378,7 @@
   /** 计算每个部件的最终变换 */
   E.solve = function (project, values) {
     var map = E.paramMap(project);
-    var out = {}, i;
+    var out = Object.create(null), i;
     var a = project.anchors || {};
     var headPivot = a.headPivot || { x: (project.canvas.w || 1024) / 2, y: (project.canvas.h || 1024) * .66 };
     var bodyPivot = a.bodyPivot || { x: (project.canvas.w || 1024) / 2, y: (project.canvas.h || 1024) * .95 };
@@ -313,7 +399,7 @@
     };
     (project.parts || []).forEach(function (part) { out[part.id] = blankT(); });
     // 静态不可见的部件保留占位变换（保持解算结果结构稳定），但不计算其绑定曲线
-    var skip = {};
+    var skip = Object.create(null);
     (project.parts || []).forEach(function (part) {
       if (part.visible === false || part.opacity === 0) skip[part.id] = 1;
     });
@@ -327,7 +413,7 @@
       var raw = values[b.param] != null ? values[b.param] : bd.def;
       var pos = (E.clampNum(raw, bd.lo, bd.hi, bd.def) - bd.lo) / span;
       var v = E.curve(b.keys, pos, b.easing);
-      var g = b.gain == null ? 1 : b.gain;
+      var g = E.clampNum(b.gain, -10000, 10000, 1); // NaN / Infinity 增益会让 translate(NaN) 抹掉整块部件
       switch (b.channel) {
         case 'x': t.dx += v * g; break;
         case 'y': t.dy += v * g; break;
@@ -335,8 +421,10 @@
         case 'scaleX': t.sx *= Math.max(.05, 1 + v * g); break;
         case 'scaleY': t.sy *= Math.max(.05, 1 + v * g); break;
         case 'alpha': t.alpha *= E.clamp(1 + v * g, 0, 1); break;
-        case 'eyeOpen': t.eyeOpen = E.clamp(v, 0, 1.2); break;
-        case 'mouth': t.mouthOpen = E.clamp(v, 0, 1); break;
+        // 这几个是"状态"通道而非叠加量：多条绑定时取最大开合，
+        // 避免后处理的低值覆盖先处理的高值导致该睁眼时闭眼。
+        case 'eyeOpen': t.eyeOpen = Math.max(t.eyeOpen == null ? -1 : t.eyeOpen, E.clamp(v, 0, 1.2)); break;
+        case 'mouth': t.mouthOpen = Math.max(t.mouthOpen == null ? -1 : t.mouthOpen, E.clamp(v, 0, 1)); break;
         case 'mouthForm': t.mouthForm = E.clamp(v * 2 - 1, -1, 1); break;
         case 'warp': t.bend += v * g; break;
       }
@@ -359,10 +447,12 @@
       im.onload = function () {
         self.map.set(src, im); self.pending.delete(src); self.failed.delete(src);
         self.decoded = (self.decoded || 0) + 1; // 供帧循环感知异步解码完成
+        if (typeof self.onDecoded === 'function') self.onDecoded(src);
       };
       im.onerror = function () {
         self.map.delete(src); self.pending.delete(src); self.failed.add(src);
         self.decoded = (self.decoded || 0) + 1;
+        if (typeof self.onDecoded === 'function') self.onDecoded(src);
       };
       im.src = src;
       this.map.set(src, im);
@@ -370,7 +460,16 @@
     return null;
   };
   ImageCache.prototype.prepare = function (project) {
-    var self = this;
+    var self = this, needed = Object.create(null);
+    (project.parts || []).forEach(function (p) {
+      if (p.src) needed[p.src] = 1;
+      Object.keys(p.sprites || {}).forEach(function (k) { if (p.sprites[k]) needed[p.sprites[k]] = 1; });
+    });
+    // 换工程 / 重分层会反复 prepare：Map 是强引用，只加不清会让解码后的大图
+    // 与 dataURL 常驻内存。淘汰当前工程不再引用的项（pending/failed 同样清理）。
+    [this.map, this.pending, this.failed].forEach(function (store) {
+      store.forEach(function (_, key) { if (!needed[key]) store.delete(key); });
+    });
     (project.parts || []).forEach(function (p) {
       self.get(p.src);
       Object.keys(p.sprites || {}).forEach(function (k) { self.get(p.sprites[k]); });
@@ -411,30 +510,33 @@
   /* ------------------------------------------------------------ 条带形变绘制 */
   E.warpOffset = function (points, t) {
     if (!points || !points.length) return 0;
-    var n = points.length - 1, f = E.clamp(t, 0, 1) * n, i = Math.floor(f), u = f - i;
-    if (i >= n) return points[n];
-    return E.lerp(points[i], points[i + 1], E.smooth(u));
+    var n = points.length - 1, f = E.clamp(finite(t), 0, 1) * n, i = Math.floor(f), u = f - i;
+    if (i >= n) return finite(points[n]);
+    return E.lerp(finite(points[i]), finite(points[i + 1]), E.smooth(u));
   };
 
   /** 动态弯曲的默认轮廓（顶→底）：顶部不动，中下部摆幅最大 */
   E.warpProfile = function (bend) {
-    return [0, bend * .35, bend * .8, bend, bend * .55];
+    var b = finite(bend);
+    return [0, b * .35, b * .8, b, b * .55];
   };
   /** 判断一组静态控制点是否真的产生了形变（全 0 时走快速整图绘制） */
   E.hasWarp = function (points, bend) {
     if (bend) return true;
     if (!points || points.length < 2) return false;
-    for (var i = 0; i < points.length; i++) if (Math.abs(points[i]) > .01) return true;
+    for (var i = 0; i < points.length; i++) if (isFinite(points[i]) && Math.abs(points[i]) > .01) return true;
     return false;
   };
   /** 把图像与画布切成 n 条互不越界的条带。
    *  源侧用整数边界精确覆盖，目标侧在条间多画 1px 消除缩放缝。 */
   E.warpStrips = function (imgH, boxH, count) {
-    var n = Math.min(Math.max(2, Math.round(count || 24)), Math.max(2, Math.floor(imgH)));
+    // 非有限尺寸会让循环条件失效返回空数组，warp 部件当帧整块消失
+    var ih = Math.max(1, Math.floor(finite(imgH, 1))), bh = Math.max(1, Math.floor(finite(boxH, ih)));
+    var n = Math.min(Math.max(2, Math.round(finite(count, 24))), Math.max(2, ih));
     var out = [], sy = 0, dy = 0;
     for (var i = 0; i < n; i++) {
-      var sy2 = i === n - 1 ? imgH : Math.round((i + 1) * imgH / n);
-      var dy2 = i === n - 1 ? boxH : Math.round((i + 1) * boxH / n);
+      var sy2 = i === n - 1 ? ih : Math.round((i + 1) * ih / n);
+      var dy2 = i === n - 1 ? bh : Math.round((i + 1) * bh / n);
       out.push({ sy: sy, sh: Math.max(0, sy2 - sy), dy: dy, dh: Math.max(0, dy2 - dy + (i < n - 1 ? 1 : 0)) });
       sy = sy2; dy = dy2;
     }
@@ -527,7 +629,10 @@
     ctx.clearRect(0, 0, w, h);
     ctx.save();
     if (opts.grid) {
-      var step = opts.grid;
+      // 脏工程 / 外部调用可能传入极小步长，绘制数万条线会卡死主线程。
+      // 下限 5px：既保留网格可用性，又把每方向线数限制在画布宽度/5 以内。
+      var step = Math.max(5, Number(opts.grid) || 0);
+      if (!isFinite(step)) step = 5;
       ctx.strokeStyle = 'rgba(140,160,220,.13)';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -617,8 +722,13 @@
     });
   };
   E.imageCanvas = function (im, maxSide) {
-    var s = Math.min(1, maxSide / Math.max(im.naturalWidth, im.naturalHeight));
-    var w = Math.max(1, Math.round(im.naturalWidth * s)), h = Math.max(1, Math.round(im.naturalHeight * s));
+    var iw = Math.max(1, Number(im && im.naturalWidth) || 1);
+    var ih = Math.max(1, Number(im && im.naturalHeight) || 1);
+    // maxSide 非法（NaN / 负 / 0）时退化为原尺寸，而不是产生 NaN×NaN 的画布
+    var cap = Number(maxSide);
+    if (!isFinite(cap) || cap <= 0) cap = Math.max(iw, ih);
+    var s = Math.min(1, cap / Math.max(iw, ih));
+    var w = Math.max(1, Math.round(iw * s)), h = Math.max(1, Math.round(ih * s));
     var c = document.createElement('canvas'); c.width = w; c.height = h;
     c.getContext('2d').drawImage(im, 0, 0, w, h);
     return c;
@@ -851,41 +961,54 @@
     if (!data) return { anchors: def, auto: false };
     function darkness(cx, cy, rx, ry) {
       var n = 0, sum = 0, step = 3;
-      for (var y = Math.max(0, cy - ry); y < Math.min(h, cy + ry); y += step) {
-        for (var x = Math.max(0, cx - rx); x < Math.min(w, cx + rx); x += step) {
-          var i = (Math.floor(y) * w + Math.floor(x)) * 4;
+      for (var y = Math.max(0, Math.floor(cy - ry)); y < Math.min(h, Math.ceil(cy + ry)); y += step) {
+        for (var x = Math.max(0, Math.floor(cx - rx)); x < Math.min(w, Math.ceil(cx + rx)); x += step) {
+          var i = (y * w + x) * 4;
+          // 透明像素不计入"暗斑"：透明区 RGB 常为 0，忽略 alpha 会把整片空白
+          // 当成眼睛/嘴，透明底立绘的自动定位会锁到角色之外（实测可复现）。
+          var alpha = data.length > i + 3 ? data[i + 3] : 255;
+          if (alpha < 40) continue;
           var l = .299 * data[i] + .587 * data[i + 1] + .114 * data[i + 2];
           if (l < 115) sum += (115 - l) / 115;
           n++;
         }
       }
-      return n ? sum / n : 0;
+      // 采样区几乎全透明时返回 0，让 best() 不会把空白区当成高分候选
+      return n >= 3 ? sum / n : 0;
     }
     function best(x0, x1, y0, y1) {
-      var bx = (x0 + x1) / 2, by = (y0 + y1) / 2, bs = -1;
+      var bx = (x0 + x1) / 2, by = (y0 + y1) / 2, bs = -1, lo = Infinity, hi = -Infinity;
       for (var y = y0; y < y1; y += Math.max(6, h / 34)) {
         for (var x = x0; x < x1; x += Math.max(6, w / 34)) {
           var s = darkness(x, y, w * .035, h * .022);
+          if (s < lo) lo = s;
+          if (s > hi) hi = s;
           if (s > bs) { bs = s; bx = x; by = y; }
         }
       }
-      return { x: bx, y: by, score: bs };
+      // 整片均匀（例如全暗背景）时分数近乎常数，best() 会锁到搜索窗左上角
+      // 却报告 auto=true——这种"假成功"比老实降级更有害。
+      return { x: bx, y: by, score: bs, spread: hi - lo };
     }
     var L = best(w * .24, w * .47, h * .25, h * .52);
     var R = best(w * .53, w * .76, h * .25, h * .52);
-    var ok = L.score > .055 && R.score > .055 && Math.abs(L.y - R.y) < h * .1;
+    // 嘴部置信度也参与 auto 判定：遮嘴角色此前仍报 auto=true，UI 不提示补点
+    var ok = L.score > .055 && R.score > .055 && Math.abs(L.y - R.y) < h * .1 &&
+      L.spread > .015 && R.spread > .015;
     if (!ok) return { anchors: def, auto: false };
     var ey = (L.y + R.y) / 2;
     var M = best(w * .42, w * .58, ey + h * .06, Math.min(h * .8, ey + h * .22));
-    var mouth = M.score > .02 ? { x: M.x, y: M.y } : { x: w * .5, y: ey + h * .15 };
+    var mouthOk = M.score > .02 && M.spread > .01;
+    var mouth = mouthOk ? { x: M.x, y: M.y } : { x: w * .5, y: ey + h * .15 };
     var a = {
       head: { x: (L.x + R.x) / 2, y: ey - h * .06 },
-      eyeL: { x: L.x, y: L.y }, eyeR: { x: R.x, y: R.y }, mouth: mouth,
+      eyeL: { x: L.x, y: L.y }, eyeR: { x: R.x, y: R.y },
+      mouth: mouth,
       chin: { x: mouth.x, y: mouth.y + h * .1 },
       headPivot: { x: (L.x + R.x) / 2, y: mouth.y + h * .12 },
       bodyPivot: { x: w * .5, y: h * .95 }
     };
-    return { anchors: a, auto: true };
+    return { anchors: a, auto: mouthOk };
   };
 
   function featheredCut(srcCanvas, cx, cy, rx, ry) {
@@ -907,7 +1030,9 @@
       var c = E.imageCanvas(im, 1024);
       var w = c.width, h = c.height;
       var loc = E.locateFace(c);
-      var A = anchorsOverride || loc.anchors;
+      // 归一化 _ratio 时必须复制调用方对象：过去直接引用并 delete A._ratio，
+      // 会篡改调用方持有的锚点（违反引擎 API 的纯函数预期，且让重复调用结果漂移）。
+      var A = anchorsOverride ? JSON.parse(JSON.stringify(anchorsOverride)) : loc.anchors;
       // 锚点按比例归一到实际画布
       if (anchorsOverride && anchorsOverride._ratio) {
         var r = anchorsOverride._ratio;
@@ -917,6 +1042,27 @@
         delete A._ratio;
       }
       var rx = Math.max(18, w * .062), ry = Math.max(12, h * .038);
+      // 手动补点 / 外部工程可能只带部分锚点：缺键时给出明确错误，而不是
+      // 在 A.eyeR.x 处抛 TypeError 让整批导入失败且无法定位。
+      var need = ['eyeL', 'eyeR', 'mouth'];
+      for (var ni = 0; ni < need.length; ni++) {
+        var na = A[need[ni]];
+        if (!na || !isFinite(na.x) || !isFinite(na.y)) {
+          throw new Error('五官锚点「' + need[ni] + '」缺失或非法，请重新补点');
+        }
+        na.x = E.clampNum(na.x, 0, w, w / 2);
+        na.y = E.clampNum(na.y, 0, h, h / 2);
+      }
+      // 手动补点路径此前不重算头部锚点，导致移动眼睛后歪头仍绕旧枢轴。
+      // 与自动定位路径保持同一套推导规则。
+      if (anchorsOverride) {
+        var ex = (A.eyeL.x + A.eyeR.x) / 2, ey = (A.eyeL.y + A.eyeR.y) / 2;
+        if (!A.head || !isFinite(A.head.x)) A.head = { x: ex, y: ey - h * .06 };
+        if (!A.chin || !isFinite(A.chin.x)) A.chin = { x: A.mouth.x, y: A.mouth.y + h * .1 };
+        if (!A.headPivot || !isFinite(A.headPivot.x)) {
+          A.headPivot = { x: ex, y: Math.max(A.mouth.y + h * .12, ey + h * .05) };
+        }
+      }
       var eyeL = featheredCut(c, A.eyeL.x, A.eyeL.y, rx, ry);
       var eyeR = featheredCut(c, A.eyeR.x, A.eyeR.y, rx, ry);
       var mouth = featheredCut(c, A.mouth.x, A.mouth.y, rx * .82, ry * .8);
@@ -1014,7 +1160,11 @@
 
   /** 从底图擦除多边形区域（新增独立部件时避免重影）。无效多边形返回未擦除的底图。 */
   E.erasePolygon = function (baseSrc, polygon, w, h) {
-    if (!validPolygon(polygon)) return E.loadImage(baseSrc);
+    // 与 cutPolygon 一致：无效多边形返回 dataURL 字符串，而不是 Image 对象
+    // （调用方把结果直接当 part.src 用，对象会被字符串化成 "[object Image]"）。
+    if (!validPolygon(polygon)) return E.loadImage(baseSrc).then(function (im) {
+      return E.layer(w, h, function (x) { x.drawImage(im, 0, 0, w, h); });
+    });
     return E.loadImage(baseSrc).then(function (im) {
       return E.layer(w, h, function (x) {
         x.drawImage(im, 0, 0, w, h);

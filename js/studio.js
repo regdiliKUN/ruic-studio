@@ -101,7 +101,7 @@
       '<h3>③ 参数绑定</h3><p>参数就是摇杆，绑定就是「摇杆动多少 → 零件动多少」。默认已自动绑定好；进阶用户可以拖动曲线、改通道与增益。头部三组角度参数由头部组统一处理，不必单独绑定。</p>' +
       '<h3>④ 动作表情</h3><p>表情是参数快照，动作是带关键帧的参数轨道。双击时间轴可添加眨眼 / 点头 / 摆尾等一次性事件；导入配音后口型跟随真实音量。</p>' +
       '<h3>⑤ 实时预览</h3><p>呼吸、随机眨眼、发丝物理、鼠标视线跟随、麦克风口型都可独立开关。纯净播放器会读取本机工程，可作为 OBS 浏览器源。</p>' +
-      '<h3>⑥ 导出打包</h3><p><code>.yxavatar</code> 是可重新编辑的角色包（内含独立播放器）；另有透明 PNG、WebM、兼容描述、工程 JSON 与单文件 HTML 播放器。角色包与 JSON 都能重新导入继续改。</p>' +
+      '<h3>⑥ 导出打包</h3><p><code>.yxavatar</code> 是可重新编辑的角色包（内含独立播放器）；另有透明 PNG、WebM、参考描述包、工程 JSON 与单文件 HTML 播放器。角色包与 JSON 都能重新导入继续改。</p>' +
       '<h3>隐私与边界</h3><p>素材、音频、工程只存在于浏览器内存与本机 localStorage，不上传。条带形变是二维近似，不等价于 Cubism 三角网格；单张图无法凭空补出被遮挡的背面内容。摄像头面部追踪需要 MediaPipe 运行时，本版本默认以鼠标视线跟随替代。</p>' +
       '<h3>快捷键</h3><p><code>Ctrl+Z</code> 撤销 · <code>Ctrl+Shift+Z</code> 重做 · <code>Ctrl+S</code> 保存 · <code>空格</code> 播放 / 暂停 · <code>1~6</code> 切换阶段</p>';
     if (!d.open) d.showModal();
@@ -155,20 +155,29 @@
     U.$('#param-console').innerHTML = order.map(function (g) {
       return '<div class="param-group"><h4>' + U.esc(g) + '</h4>' + groups[g].map(function (p) {
         var step = (Math.abs(p.max - p.min) < 3 ? .01 : .5);
-        return '<div class="param-row" data-param="' + p.id + '">' +
+        return '<div class="param-row" data-param="' + U.esc(p.id) + '">' +
           '<div class="pr-head"><span>' + U.esc(p.name) + '</span><output>' + fmt(p.value, p) + '</output></div>' +
-          '<input type="range" data-pid="' + p.id + '" min="' + p.min + '" max="' + p.max + '" step="' + step + '" value="' + p.value + '">' +
+          '<input type="range" data-pid="' + U.esc(p.id) + '" min="' + p.min + '" max="' + p.max + '" step="' + step + '" value="' + p.value + '">' +
           '</div>';
       }).join('') + '</div>';
     }).join('');
     U.$$('#param-console input[type=range]').forEach(function (r) {
+      // 滑杆拖动：按下时捕获快照，松开（change）时若有实际变化才提交一条历史，
+      // 与「应用表情」等参数变更保持一致的撤销语义；拖动过程中不逐帧压栈。
+      r.onpointerdown = function () { r._editSnap = LF.takeSnapshot(); r._editStart = Number(r.value); };
       r.oninput = function () {
         var v = Number(this.value), p = LF.project.params.filter(function (x) { return x.id === r.dataset.pid; })[0];
         LF.setParam(r.dataset.pid, v);
-        var out = U.$('.param-row[data-param="' + r.dataset.pid + '"] output');
+        var out = U.$$('.param-row output', U.$('#param-console')).filter(function (o) {
+          return o.parentNode.parentNode.dataset.param === r.dataset.pid;
+        })[0];
         if (out) out.textContent = fmt(v, p);
         LF.state.activeExpression = null;
         LF.state.dirty = true; S.renderTopActions();
+      };
+      r.onchange = function () {
+        if (r._editSnap && Number(r.value) !== r._editStart) LF.pushSnapshot(r._editSnap, false);
+        r._editSnap = null;
       };
     });
   };
@@ -181,7 +190,9 @@
       var p = LF.project.params.filter(function (x) { return x.id === r.dataset.pid; })[0];
       if (!p) return;
       r.value = p.value;
-      var out = U.$('.param-row[data-param="' + p.id + '"] output');
+      var out = U.$$('.param-row output', U.$('#param-console')).filter(function (o) {
+        return o.parentNode.parentNode.dataset.param === p.id;
+      })[0];
       if (out) out.textContent = fmt(p.value, p);
     });
     var bg = U.$('#bg-mode'); if (bg) bg.value = LF.project.settings.background;
@@ -252,6 +263,11 @@
   };
 
   T.importLayers = async function (files) {
+    // 与单图导入一致先校验类型：混选非图片时给出明确文件名，而不是等解码阶段
+    // 整批失败并抛出难定位的"图片解码失败"。
+    var bad = (files || []).filter(function (f) { return !/^image\/(png|jpeg|webp)$/.test(f.type); });
+    if (bad.length) return LF.toast('多图导入只支持 PNG / JPG / WebP；已拒绝：' + bad.map(function (f) { return f.name; }).join('、'), 'warn');
+    if (!files || !files.length) return;
     LF.toast('正在组装分层素材…');
     try {
       var urls = await Promise.all(files.map(function (f) { return U.readFile(f, 'dataurl'); }));
@@ -307,19 +323,34 @@
     return kept.concat(fresh);
   };
 
-  T.resegment = async function () {
+  T.resegment = async function (opts) {
+    // opts.quiet：锚点拖拽结束时已由 pushSnapshot 提交过历史，此处只更新字段不再压栈
     if (!LF.project.source || !LF.project.source.dataUrl) return LF.toast('示例角色无需重新分层', 'warn');
     LF.toast('正在按新锚点重建分层…');
+    var write = (opts && opts.quiet) ? LF.applyQuiet : LF.mutate;
     try {
       var built = await E.segment(LF.project.source.dataUrl, U.deep(LF.project.anchors), LF.project.source.name);
       var customs = LF.project.parts.filter(function (p) { return p.kind === 'custom'; });
-      LF.mutate('重建分层与绑定', function (pj) {
-        pj.parts = built.parts.concat(customs);
+      write('重建分层与绑定', function (pj) {
+        // built.parts 是全新对象，整体替换会抹掉用户已调的可见性/透明度/位置/形变。
+        // 按 id 继承这些字段，只换素材与几何。
+        var old = {};
+        pj.parts.forEach(function (q) { old[q.id] = q; });
+        var rebuilt = built.parts.map(function (q) {
+          var prev = old[q.id];
+          if (!prev) return q;
+          ['name', 'x', 'y', 'visible', 'opacity', 'locked', 'outline', 'sprites'].forEach(function (k) {
+            if (prev[k] != null) q[k] = U.deep(prev[k]);
+          });
+          if (prev.warp) q.warp = U.deep(prev.warp);
+          return q;
+        });
+        pj.parts = rebuilt.concat(customs);
         pj.anchors = built.anchors;
         pj.canvas.w = built.canvas.w; pj.canvas.h = built.canvas.h;
         pj.bindings = T.mergeBindings(pj.bindings, pj.parts);
       });
-      LF.toast('分层已更新', 'ok'); // mutate 已触发统一刷新，无需再重建一遍
+      LF.toast('分层已更新', 'ok');
     } catch (e) { LF.toast('重建失败：' + e.message, 'err'); }
   };
 
@@ -345,6 +376,10 @@
     var r = U.$('#avatar').getBoundingClientRect(), p = LF.project;
     return { x: (e.clientX - r.left) / r.width * p.canvas.w, y: (e.clientY - r.top) / r.height * p.canvas.h };
   }
+  function clampAnchor(pt) {
+    var c = LF.project.canvas;
+    return { x: U.clamp(Math.round(pt.x), 0, c.w), y: U.clamp(Math.round(pt.y), 0, c.h) };
+  }
   function nearestAnchor(pt) {
     var best = null, bd = 26;
     Object.keys(LF.project.anchors).forEach(function (k) {
@@ -362,12 +397,16 @@
       if (e.altKey) { drag = { mode: 'pan', sx: e.clientX, sy: e.clientY, px: LF.state.panX, py: LF.state.panY }; inner.setPointerCapture(e.pointerId); return; }
       var tool = LF.state.tool;
       if (tool === 'polygon') {
-        LF.state.polygon.push([Math.round(pt.x), Math.round(pt.y)]);
+        var np = [Math.round(pt.x), Math.round(pt.y)], pl = LF.state.polygon;
+        // 相邻点去重（双击 / 手抖产生的零长度边），并限制点数防止病态多边形
+        var last = pl[pl.length - 1];
+        if (pl.length >= 512) LF.toast('轮廓点数已达上限（512）', 'warn');
+        else if (!last || Math.hypot(last[0] - np[0], last[1] - np[1]) >= 2) pl.push(np);
         LF.bus.emit('stage'); return;
       }
       if (tool === 'anchor') {
         if (LF.state.anchorPick) {
-          LF.project.anchors[LF.state.anchorPick] = { x: Math.round(pt.x), y: Math.round(pt.y) };
+          LF.project.anchors[LF.state.anchorPick] = clampAnchor(pt);
           var seq = ['eyeL', 'eyeR', 'mouth'], idx = seq.indexOf(LF.state.anchorPick);
           LF.state.anchorPick = idx < 2 ? seq[idx + 1] : null;
           if (!LF.state.anchorPick) { T.resegment(); U.$('#stage-hint').textContent = '三点定位完成，正在按新位置重建分层…'; }
@@ -375,23 +414,22 @@
           LF.bus.emit('stage'); return;
         }
         var k = nearestAnchor(pt);
-        if (k) { LF.mutate('移动锚点', function () { }); drag = { mode: 'anchor', key: k }; inner.setPointerCapture(e.pointerId); }
+        if (k) { drag = { mode: 'anchor', key: k, snap: LF.takeSnapshot(), from: { x: LF.project.anchors[k].x, y: LF.project.anchors[k].y } }; inner.setPointerCapture(e.pointerId); }
         return;
       }
       if (tool === 'warp') {
         var sel = LF.project.parts.filter(function (p) { return p.id === LF.state.selectedPart; })[0];
         if (sel) {
-          LF.mutate('调整网格形变', function () { });
+          var snap = LF.takeSnapshot();
           sel.warp.enabled = true;
-          drag = { mode: 'warp', part: sel }; inner.setPointerCapture(e.pointerId);
+          drag = { mode: 'warp', part: sel, snap: snap, before: sel.warp.points.slice() }; inner.setPointerCapture(e.pointerId);
         }
         return;
       }
       // select：拖动当前部件
       var s2 = LF.project.parts.filter(function (p) { return p.id === LF.state.selectedPart; })[0];
       if (s2 && !s2.locked) {
-        LF.mutate('移动部件', function () { });
-        drag = { mode: 'move', part: s2, sx: pt.x, sy: pt.y, ox: s2.x, oy: s2.y };
+        drag = { mode: 'move', part: s2, sx: pt.x, sy: pt.y, ox: s2.x, oy: s2.y, snap: LF.takeSnapshot() };
         inner.setPointerCapture(e.pointerId);
       }
     });
@@ -404,11 +442,12 @@
         LF.state.panY = drag.py + (e.clientY - drag.sy);
         S.applyStageTransform();
       } else if (drag.mode === 'anchor') {
-        LF.project.anchors[drag.key] = { x: Math.round(pt.x), y: Math.round(pt.y) };
+        var ap = clampAnchor(pt);
+        LF.project.anchors[drag.key] = ap;
         // 同步眼睛 / 嘴部件的枢轴
         var map = { eyeL: 'p_eyeL', eyeR: 'p_eyeR', mouth: 'p_mouth' };
         var target = LF.project.parts.filter(function (p) { return p.id === map[drag.key]; })[0];
-        if (target) target.pivot = { x: Math.round(pt.x), y: Math.round(pt.y) };
+        if (target) target.pivot = ap;
         LF.bus.emit('stage');
       } else if (drag.mode === 'warp') {
         var p = drag.part, pts = p.warp.points;
@@ -423,8 +462,17 @@
     });
     function endDrag() {
       if (!drag) return;
-      if (drag.mode === 'anchor') T.resegment();
-      if (drag.mode === 'move' || drag.mode === 'warp') { LF.state.dirty = true; LF.bus.emit('change', '编辑'); }
+      if (drag.mode === 'anchor') {
+        var a = LF.project.anchors[drag.key] || {};
+        if (a.x !== drag.from.x || a.y !== drag.from.y) {
+          LF.pushSnapshot(drag.snap, false); // 只在真实位移时提交一次历史
+          T.resegment({ quiet: true });
+        }
+      } else if (drag.mode === 'move') {
+        if (drag.part.x !== drag.ox || drag.part.y !== drag.oy) LF.pushSnapshot(drag.snap);
+      } else if (drag.mode === 'warp') {
+        if (drag.before.some(function (v, i) { return v !== drag.part.warp.points[i]; })) LF.pushSnapshot(drag.snap);
+      }
       drag = null;
     }
     inner.addEventListener('pointerup', endDrag);
@@ -438,6 +486,8 @@
       e.preventDefault(); U.$('#drop-overlay').classList.remove('show');
       var f = e.dataTransfer.files[0]; if (f) T.importImage(f);
     });
+    // 离开参数阶段时停止试动并回正，避免参数停在中途的正弦值上
+    LF.bus.on('step', function (n) { if (n !== 3 && LF.state.tryParam) T.stopTry(); });
     U.$('#polygon-finish').onclick = T.finishPolygon;
     U.$('#polygon-cancel').onclick = function () { LF.state.polygon = []; LF.bus.emit('stage'); };
   };
@@ -461,6 +511,18 @@
   T.finishPolygon = async function () {
     var poly = LF.state.polygon;
     if (poly.length < 3) return LF.toast('至少点击 3 个点才能圈出部件', 'warn');
+    // 零面积多边形（共线 / 重复点）会生成空部件却仍擦掉底图，必须拒绝
+    var area2 = 0;
+    for (var pi = 0; pi < poly.length; pi++) {
+      var q1 = poly[pi], q2 = poly[(pi + 1) % poly.length];
+      area2 += q1[0] * q2[1] - q2[0] * q1[1];
+    }
+    if (Math.abs(area2) < 4) return LF.toast('轮廓面积太小，请圈出更大的区域', 'warn');
+    // 立即清空并置重入标志：函数是 async，await 之前不清空时双击会插入两个部件、
+    // 并把底图擦两次。
+    LF.state.polygon = [];
+    if (T._finishingPolygon) return;
+    T._finishingPolygon = true;
     var pj = LF.project, base = pj.parts.filter(function (p) { return p.kind === 'base'; })[0] || pj.parts[0];
     var name = U.$('#polygon-name').value.trim() || '新部件';
     LF.toast('正在裁切新部件…');
@@ -484,6 +546,7 @@
       LF.state.polygon = []; T.setTool('select'); S.refresh();
       LF.toast('新部件「' + name + '」已加入图层', 'ok');
     } catch (e) { LF.toast('裁切失败：' + e.message, 'err'); }
+    finally { T._finishingPolygon = false; }
   };
 
   /* ------------------------------------------------------------ 阶段 1 */
@@ -492,8 +555,8 @@
     render: function () {
       var p = LF.project, src = p.source;
       var info = src ?
-        '<div class="card tight"><div class="field"><span>素材</span><b>' + U.esc(src.name.slice(0, 22)) + '</b></div>' +
-        '<div class="field"><span>原始尺寸</span><span>' + src.width + ' × ' + src.height + '</span></div>' +
+        '<div class="card tight"><div class="field"><span>素材</span><b>' + U.esc(String(src.name || '').slice(0, 22)) + '</b></div>' +
+        '<div class="field"><span>原始尺寸</span><span>' + U.esc(String(src.width)) + ' × ' + U.esc(String(src.height)) + '</span></div>' +
         '<div class="field"><span>工作画布</span><span>' + p.canvas.w + ' × ' + p.canvas.h + '</span></div>' +
         '<div class="field"><span>五官定位</span><span class="tag ' + (src.auto === false ? '' : 'on') + '">' + (src.auto === false ? '建议手动补点' : '自动完成') + '</span></div></div>' : '';
       return '<div class="section"><div class="section-title">开始 <span class="hint">素材只留在本机</span></div>' +
@@ -544,8 +607,8 @@
     render: function () {
       var p = LF.project, sel = p.parts.filter(function (x) { return x.id === LF.state.selectedPart; })[0] || p.parts[0];
       var list = p.parts.slice().reverse().map(function (x) {
-        return '<div class="layer-item ' + (x.id === sel.id ? 'active' : '') + (!x.visible ? ' hidden-part' : '') + '" data-id="' + x.id + '">' +
-          '<img class="thumb" src="' + x.src + '" alt="">' +
+        return '<div class="layer-item ' + (x.id === sel.id ? 'active' : '') + (!x.visible ? ' hidden-part' : '') + '" data-id="' + U.esc(x.id) + '">' +
+          '<img class="thumb" src="' + U.esc(x.src) + '" alt="">' +
           '<div class="li-name">' + U.esc(x.name) + '<br><span class="li-kind">' + partKindLabel(x.kind) + ' · ' + x.group + '</span></div>' +
           '<button class="li-btn" data-act="vis" title="显示/隐藏">' + U.icon(x.visible ? 'eye' : 'eyeoff', 14) + '</button>' +
           '<button class="li-btn" data-act="del" title="移除">' + U.icon('trash', 13) + '</button></div>';
@@ -601,7 +664,15 @@
       var pn = U.$('#part-name', root);
       pn.onchange = function () { var v = this.value.trim() || '部件'; LF.mutate('重命名部件', function (p) { sel().name = v; }); };
       U.$('#part-group', root).onchange = function () { var v = this.value; LF.mutate('修改所属组', function () { sel().group = v; }); };
-      U.$('#part-opacity', root).oninput = function () { var v = Number(this.value); sel().opacity = v; LF.state.dirty = true; LF.bus.emit('stage'); };
+      var op = U.$('#part-opacity', root);
+      if (op) {
+        op.onpointerdown = function () { op._snap = LF.takeSnapshot(); op._start = Number(op.value); };
+        op.oninput = function () { var v = Number(this.value); sel().opacity = v; LF.state.dirty = true; LF.requestRender(); };
+        op.onchange = function () {
+          if (op._snap && Number(op.value) !== op._start) LF.pushSnapshot(op._snap, false);
+          op._snap = null;
+        };
+      }
       U.$('#part-locked', root).onchange = function () { var v = this.checked; LF.mutate('锁定部件', function () { sel().locked = v; }); };
       U.$('#part-warp', root).onchange = function () { var v = this.checked; LF.mutate('启用网格形变', function () { sel().warp.enabled = v; }); T.setTool(v ? 'warp' : 'select'); };
       U.$('#warp-reset', root).onclick = function () { LF.mutate('重置形变', function () { sel().warp.points = [0, 0, 0, 0, 0]; }); LF.bus.emit('stage'); };
@@ -624,6 +695,17 @@
     var d = Number(df);
     q.def = U.clamp(isFinite(d) ? d : (mn + mx) / 2, mn, mx);
     q.value = U.clamp(isFinite(q.value) ? q.value : q.def, mn, mx);
+    // 缩窄范围时同步钳制表情快照与动作轨道：否则内存里是旧值、normalize 后才被
+    // 钳死，用户再放大范围也回不去，表情幅度静默丢失。
+    (pj.expressions || []).forEach(function (ex) {
+      if (ex.values && ex.values[id] != null) ex.values[id] = U.clamp(Number(ex.values[id]) || 0, mn, mx);
+    });
+    (pj.motions || []).forEach(function (mo) {
+      (mo.tracks || []).forEach(function (tr) {
+        if (tr.param !== id) return;
+        (tr.keys || []).forEach(function (k) { k.v = U.clamp(Number(k.v) || 0, mn, mx); });
+      });
+    });
     E.invalidate(pj);
     return true;
   };
@@ -667,21 +749,21 @@
       var active = LF.state.bindingParam || p.params[0].id;
       var param = p.params.filter(function (x) { return x.id === active; })[0] || p.params[0];
       var chips = p.params.map(function (x) {
-        return '<button class="param-chip ' + (x.id === param.id ? 'active' : '') + '" data-pchip="' + x.id + '">' + U.esc(x.name) + '</button>';
+        return '<button class="param-chip ' + (x.id === param.id ? 'active' : '') + '" data-pchip="' + U.esc(x.id) + '">' + U.esc(x.name) + '</button>';
       }).join('');
       var bs = p.bindings.filter(function (b) { return b.param === param.id; });
       var cards = bs.length ? bs.map(function (b) {
         var part = p.parts.filter(function (q) { return q.id === b.part; })[0];
-        var opts = p.parts.map(function (q) { return '<option value="' + q.id + '"' + (q.id === b.part ? ' selected' : '') + '>' + U.esc(q.name) + '</option>'; }).join('');
+        var opts = p.parts.map(function (q) { return '<option value="' + U.esc(q.id) + '"' + (q.id === b.part ? ' selected' : '') + '>' + U.esc(q.name) + '</option>'; }).join('');
         var chs = CHANNELS.map(function (c) { return '<option value="' + c[0] + '"' + (c[0] === b.channel ? ' selected' : '') + '>' + c[1] + '</option>'; }).join('');
-        return '<div class="binding-item ' + (LF.state.bindingSelected === b.id ? 'selected' : '') + '" data-bid="' + b.id + '">' +
+        return '<div class="binding-item ' + (LF.state.bindingSelected === b.id ? 'selected' : '') + '" data-bid="' + U.esc(b.id) + '">' +
           '<div class="binding-head"><span class="b-name">' + U.icon('motion', 13) + ' ' + U.esc(part ? part.name : '已移除部件') + '</span>' +
-          '<button class="li-btn" data-bdel="' + b.id + '" title="删除绑定">' + U.icon('trash', 13) + '</button></div>' +
+          '<button class="li-btn" data-bdel="' + U.esc(b.id) + '" title="删除绑定">' + U.icon('trash', 13) + '</button></div>' +
           '<label class="field"><span>目标部件</span><select data-bf="part">' + opts + '</select></label>' +
           '<label class="field"><span>通道</span><select data-bf="channel">' + chs + '</select></label>' +
           '<label class="field"><span>增益</span><input type="number" data-bf="gain" step="0.1" value="' + b.gain + '" style="width:78px"></label>' +
           '<label class="field"><span>插值</span><select data-bf="easing"><option value="smooth"' + (b.easing === 'smooth' ? ' selected' : '') + '>平滑</option><option value="linear"' + (b.easing === 'linear' ? ' selected' : '') + '>线性</option></select></label>' +
-          '<div class="curve-wrap"><canvas data-curve="' + b.id + '"></canvas></div>' +
+          '<div class="curve-wrap"><canvas data-curve="' + U.esc(b.id) + '"></canvas></div>' +
           '<p class="note" style="margin:0">横轴＝参数 ' + param.min + ' → ' + param.max + '，纵轴＝输出。拖动白点改曲线，双击添加，右键删除。</p></div>';
       }).join('') : '<div class="card tight"><p class="note" style="margin:0">这个参数还没有绑定。角度类参数由头部 / 身体组统一处理；其余参数可点下方按钮新增。</p></div>';
       return '<div class="section"><div class="section-title">参数 <span class="hint">点选后编辑它的绑定</span></div><div class="param-pick">' + chips + '</div>' +
@@ -771,7 +853,12 @@
           e.stopPropagation();
           var q = pos(e), g = cv._geo, best = -1, bd = 13;
           b.keys.forEach(function (k, i) { var xy = g.toXY(k), d = Math.hypot(xy.x - q.x, xy.y - q.y); if (d < bd) { bd = d; best = i; } });
-          if (best >= 0) { dragIdx = best; cv.setPointerCapture(e.pointerId); }
+          if (best >= 0) {
+            dragIdx = best;
+            // 与滑块 / 形变拖拽一致：按下取快照，松开有变化才压栈
+            cv._editSnap = LF.takeSnapshot();
+            cv.setPointerCapture(e.pointerId);
+          }
         };
         cv.onpointermove = function (e) {
           if (dragIdx < 0) return;
@@ -779,7 +866,13 @@
           b.keys[dragIdx].p = U.clamp(d.p, 0, 1); b.keys[dragIdx].v = U.clamp(d.v, -1, 1);
           drawCurve(cv, b); LF.state.dirty = true; LF.bus.emit('stage');
         };
-        cv.onpointerup = function () { if (dragIdx >= 0) { dragIdx = -1; LF.bus.emit('change', '编辑曲线'); } };
+        cv.onpointerup = function () {
+          if (dragIdx >= 0) {
+            dragIdx = -1;
+            if (cv._editSnap) { LF.pushSnapshot(cv._editSnap, false); cv._editSnap = null; }
+            LF.bus.emit('change', '编辑曲线');
+          }
+        };
         cv.ondblclick = function (e) {
           e.stopPropagation(); var d = toData(pos(e));
           LF.mutate('新增曲线控制点', function () { b.keys.push({ p: d.p, v: d.v }); });

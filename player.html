@@ -13,23 +13,26 @@ body.chk{background-image:linear-gradient(45deg,#22283a 25%,transparent 25%),lin
 <script src="js/engine.js"></script>
 <script>
 (function(){
-  var q=new URLSearchParams(location.search), clean=q.has('clean')||q.get('chrome')==='0';
+  var q=new URLSearchParams(location.search), clean=q.has('clean')||q.get('chrome')==='0', debugDone=false;
   if(clean){var bar=document.getElementById('bar');if(bar)bar.style.display='none'}
-  var bg=q.get('bg');
+  var bg=LF.engine.safeBackgroundCss(q.get('bg'));
+  // 关键字必须走 backgroundColor 映射到实际颜色：'dark' 不是 CSS 颜色关键字，
+  // 直接赋给 style.background 会被浏览器忽略（背景保持透明）；'green' 也会变成
+  // 浏览器默认绿而非工作台约定的 #00b140。
+  var resolved=LF.engine.backgroundColor(bg)||bg;
   if(bg==='checker')document.body.classList.add('chk');
-  else if(bg&&bg!=='transparent')document.body.style.background=bg;
+  else if(resolved&&resolved!=='transparent')document.body.style.background=resolved;
   var P=null;
   try{P=JSON.parse(localStorage.getItem('ruic-studio-live')||'null')}catch(e){}
-  if(!P||!P.parts){
+  if(!P||!P.parts||!P.canvas||!isFinite(P.canvas.w)||!isFinite(P.canvas.h)||P.canvas.w<=0||P.canvas.h<=0){
     document.getElementById('err').style.display='grid';
-    document.getElementById('err').innerHTML='<div><h2>还没有可播放的形象</h2><p>请先在工作台点「实时预览 → 打开纯净播放器」，<br>或导出角色包后双击其中的 player.html。</p></div>';
+    document.getElementById('err').innerHTML='<div><h2>没有可播放的形象</h2><p>本机快照缺失或格式不完整。<br>请在工作台点「实时预览 → 打开纯净播放器」重新生成，或导出独立 HTML 播放器。</p></div>';
     return;
   }
   var c=document.getElementById('c'),ctx=c.getContext('2d');
   c.width=P.canvas.w;c.height=P.canvas.h;
   var R=new LF.engine.Renderer();R.prepare(P);
-  var t0=performance.now()/1000,last=t0,clock=t0;
-  var paused=false,mic=null,micLevel=0,ptr={x:.5,y:.5};
+  var clock=new LF.engine.Clock(performance.now()/1000), paused=false,mic=null,micPending=false,micLevel=0,ptr={x:.5,y:.5},micAc=null,micSrc=null;
   var API={project:P,renderer:R,lastLive:null,lastValues:null};window.__RuiCPlayer=API;
   addEventListener('pointermove',function(e){ptr.x=e.clientX/innerWidth;ptr.y=e.clientY/innerHeight});
   addEventListener('keydown',function(e){
@@ -37,19 +40,30 @@ body.chk{background-image:linear-gradient(45deg,#22283a 25%,transparent 25%),lin
     if(e.key==='m'||e.key==='M')toggleMic();
   });
   function toggleMic(){
-    if(mic){mic.getTracks().forEach(function(t){t.stop()});mic=null;return}
+    if(mic){
+      mic.getTracks().forEach(function(t){t.stop()});
+      if(micSrc){try{micSrc.disconnect()}catch(e){}micSrc=null}
+      if(micAc&&micAc.close){micAc.close().catch(function(){});micAc=null}
+      mic.an=null;mic=null;micLevel=0;return; // 关麦必须清零，否则嘴型永久停在上一次电平
+    }
+    if(micPending)return; // 快速连按：授权返回前忽略第二次，避免两条流泄漏
     if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return;
+    micPending=true;
     navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){
-      var ac=new (window.AudioContext||window.webkitAudioContext)(),src=ac.createMediaStreamSource(stream),an=ac.createAnalyser();
+      // 授权期间用户又按了一次（此时 mic 已被别的路径打开）→ 丢弃新流
+      if(mic){stream.getTracks().forEach(function(t){t.stop()});micPending=false;return}
+      var Ctor=window.AudioContext||window.webkitAudioContext;
+      if(micAc){micAc.close().catch(function(){})}
+      var ac=micAc=new Ctor(),src=micSrc=ac.createMediaStreamSource(stream),an=ac.createAnalyser();
       an.fftSize=1024;src.connect(an);
-      mic=Object.assign(stream,{an:an,buf:new Uint8Array(an.fftSize)});
-    }).catch(function(){});
+      mic=Object.assign(stream,{an:an,buf:new Uint8Array(an.fftSize)});micPending=false;
+    }).catch(function(){micPending=false});
   }
   function frame(){
-    var now=performance.now()/1000,dt=Math.min(.05,now-last);last=now;
-    if(!paused)clock+=dt;
-    var t=clock-t0;
-    if(mic&&mic.an){mic.an.getByteTimeDomainData(mic.buf);var s=0;for(var i=0;i<mic.buf.length;i++){var v=(mic.buf[i]-128)/128;s+=v*v}micLevel=Math.min(1,Math.sqrt(s/mic.buf.length)*4)}
+    var now=performance.now()/1000;
+    if(paused)clock.pause(now);else clock.resume(now);
+    var t=clock.tick(now);
+    if(mic&&mic.an){mic.an.getByteTimeDomainData(mic.buf);var s=0;for(var i=0;i<mic.buf.length;i++){var v=(mic.buf[i]-128)/128;s+=v*v}micLevel=Math.min(1,Math.sqrt(s/mic.buf.length)*LF.engine.MIC_GAIN)}
     var live=LF.engine.liveFor(P,t,{ptr:ptr,micLevel:micLevel});
     API.lastLive=live;
     var d=(P.timeline&&P.timeline.duration)||10;
@@ -57,12 +71,13 @@ body.chk{background-image:linear-gradient(45deg,#22283a 25%,transparent 25%),lin
     var v=LF.engine.resolve(P,{time:tt,motionTime:mt,motion:mo,events:P.events||[],live:live});
     API.lastValues=v;
     R.draw(ctx,P,v,{});
-    if(q.has('debug')&&t>1.2&&document.title.indexOf('PLAYER')<0){
+    if(q.has('debug')&&!debugDone){
       var pc=document.createElement('canvas');pc.width=pc.height=20;
       var px=pc.getContext('2d');px.drawImage(c,0,0,20,20);
       var pd=px.getImageData(0,0,20,20).data,f=0;
       for(var k=3;k<pd.length;k+=4)if(pd[k]>8)f++;
-      document.title='PLAYER '+(f>20?'OK':'EMPTY')+' pixels='+f;
+      // 素材可能异步解码：像素不足时保留标题等下一帧重试，避免永久写 EMPTY
+      if(f>20||t>=4){document.title='PLAYER '+(f>20?'OK':'EMPTY')+' pixels='+f;debugDone=true}
     }
     requestAnimationFrame(frame);
   }

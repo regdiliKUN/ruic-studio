@@ -1,7 +1,8 @@
 # 灵偶工坊 RuiC Studio · 实现方案
 
 > 基于 GitHub 项目 [HRuiCcc/RuiC-2D](https://github.com/HRuiCcc/RuiC-2D)（MIT，2026-11 时 163 stars）的结构与能力，重构出一条**面向零建模经验用户**的虚拟 Live2D 形象制作流水线。
-> 本文档是设计与实现的唯一事实来源；代码位于 `ruic-studio/`。
+> 本文档记录**首轮（轮 1–33）的设计与实现基线**；后续五轮（R2–R6）的加固与当前实测数字见 `README.md` 与 `docs/ITERATIONS-R2.md` ~ `R6.md`。
+> 代码位于 `ruic-studio/`。文中 59/59、500 点波形等数字均为首轮终态的历史值。
 
 ---
 

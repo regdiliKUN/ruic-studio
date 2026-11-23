@@ -10,8 +10,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 
-const ROOT = process.execPath ? path.dirname(path.resolve(process.execPath)) : __dirname;
+// SEA 二进制中 process.execPath 就是 EXE 本身；源码运行（node sea-entry.js）时指向 Node，
+// 因此允许 RUIC_ROOT 覆盖资源根目录——既让工具可黑盒测试，也支持 EXE 与素材分目录部署。
+const ROOT = process.env.RUIC_ROOT
+  ? path.resolve(process.env.RUIC_ROOT)
+  : (process.execPath ? path.dirname(path.resolve(process.execPath)) : __dirname);
 const PORT = Number(process.env.RUIC_PORT || 8797);
+// 非法端口会让 server.listen 同步抛 RangeError，打印一堆 Node 堆栈；提前给出中文提示
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+  console.error('RUIC_PORT 必须是 1–65535 的整数，收到：' + process.env.RUIC_PORT);
+  process.exit(1);
+}
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -28,22 +37,35 @@ function createShortcut() {
     return;
   }
   const exe = path.resolve(process.execPath);
-  const desktop = path.join(process.env.USERPROFILE || process.env.HOMEPATH || '', 'Desktop');
-  if (!fs.existsSync(desktop)) { console.log('找不到桌面目录，跳过创建。'); return; }
-  const link = path.join(desktop, '灵偶工坊 RuiC Studio.lnk');
-  // 用 PowerShell WScript.Shell 创建 .lnk，Target 直接指向 EXE（右键「打开文件位置」直达包体）
+  // USERPROFILE + Desktop 会忽略 OneDrive / 重定向桌面；用系统 API 取真实路径。
+  // 把整段逻辑放进 PowerShell：解析路径、校验目录、创建快捷方式一次完成。
   const ps = [
-    '$s=(New-Object -ComObject WScript.Shell).CreateShortcut(' + JSON.stringify(link) + ');',
+    '$d=[Environment]::GetFolderPath("Desktop");',
+    'if(-not $d -or -not (Test-Path -LiteralPath $d)){Write-Output "NO_DESKTOP";exit 0}',
+    '$link=Join-Path $d "灵偶工坊 RuiC Studio.lnk";',
+    '$s=(New-Object -ComObject WScript.Shell).CreateShortcut($link);',
     '$s.TargetPath=' + JSON.stringify(exe) + ';',
     '$s.WorkingDirectory=' + JSON.stringify(ROOT) + ';',
     '$s.Description="灵偶工坊 RuiC Studio · 六步做出 Live2D 形象";',
-    '$s.Save()'
+    '$s.Save();Write-Output ("OK:" + $link)'
   ].join(' ');
-  spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: 'ignore' });
-  console.log('✓ 桌面快捷方式已创建：' + link);
+  let psOut = '';
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: ['ignore', 'pipe', 'ignore'] });
+  child.stdout.on('data', d => { psOut += String(d); });
+  child.on('error', function () { console.log('✗ 快捷方式创建失败（无法启动 PowerShell），请手动创建指向本 EXE 的快捷方式。'); });
+  child.on('close', function (code) {
+    if (code === 0) {
+      if (/^NO_DESKTOP/m.test(psOut)) return console.log('找不到桌面目录，跳过创建。');
+      const m = /OK:(.*)/m.exec(psOut);
+      if (m) console.log('✓ 桌面快捷方式已创建：' + m[1].trim());
+      return;
+    }
+    console.log('✗ 快捷方式创建失败（PowerShell 退出码 ' + code + '），请手动创建。');
+  });
 }
 
 function openBrowser(url) {
+  if (process.env.RUIC_NO_BROWSER) return; // 测试环境：避免 detached 孙进程无法回收
   const cmd = process.platform === 'win32' ? 'cmd' : process.platform === 'darwin' ? 'open' : 'xdg-open';
   const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
   try { spawn(cmd, args, { stdio: 'ignore', detached: true }).unref(); } catch (e) { /* 无图形环境时忽略 */ }

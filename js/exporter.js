@@ -10,7 +10,8 @@
     return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
   }
   function safeName() {
-    return (LF.project.meta.name || 'avatar').replace(/[\\/:*?"<>|]/g, '_').slice(0, 36);
+    // 文件名进入 Content-Disposition / 下载属性：过滤路径分隔、通配符和控制字符（含 CRLF）
+    return (LF.project.meta.name || 'avatar').replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '_').slice(0, 36);
   }
   function pngBytes(canvas) { return U.dataUrlBytes(canvas.toDataURL('image/png')); }
   /** 导出前统一等待解码；缺层时明确提示，不再静默产出空白快照 */
@@ -76,28 +77,34 @@
     '<script>__ENGINE__<\/script>',
     '<script>',
     '(function(){',
-    'var P=__PROJECT__,q=new URLSearchParams(location.search),clean=q.has("clean")||q.get("chrome")==="0";',
+    'var P=__PROJECT__,q=new URLSearchParams(location.search),clean=q.has("clean")||q.get("chrome")==="0",debugDone=false;',
+    'if(!P||!P.parts||!P.canvas||!isFinite(P.canvas.w)||!isFinite(P.canvas.h)){document.body.innerHTML="<div style=\\"padding:24px\\">形象数据不完整，请重新导出播放器</div>";return}',
     'if(clean){var b=document.getElementById("bar");if(b)b.style.display="none"}',
-    'var bg=q.get("bg");if(bg==="checker")document.body.classList.add("chk");else if(bg&&bg!=="transparent")document.body.style.background=bg;',
+    'var bg=LF.engine.safeBackgroundCss(q.get("bg"));var resolved=LF.engine.backgroundColor(bg)||bg;if(bg==="checker")document.body.classList.add("chk");else if(resolved&&resolved!=="transparent")document.body.style.background=resolved;',
     'var c=document.getElementById("c"),ctx=c.getContext("2d");c.width=P.canvas.w;c.height=P.canvas.h;',
     'var R=new LF.engine.Renderer();R.prepare(P);',
-    'var t0=performance.now()/1000,last=t0,clock=t0;',
-    'var paused=false,mic=null,micLevel=0,ptr={x:.5,y:.5};',
+    'var clock=new LF.engine.Clock(performance.now()/1000);',
+    'var paused=false,mic=null,micPending=false,micLevel=0,ptr={x:.5,y:.5},micAc=null,micSrc=null;',
     'var API={project:P,renderer:R,lastLive:null,lastValues:null};window.__RuiCPlayer=API;',
     'addEventListener("pointermove",function(e){ptr.x=e.clientX/innerWidth;ptr.y=e.clientY/innerHeight});',
     'addEventListener("keydown",function(e){if(e.code==="Space"){e.preventDefault();paused=!paused}if(e.key==="m"||e.key==="M")toggleMic()});',
     'function toggleMic(){',
-    ' if(mic){mic.stream.getTracks().forEach(function(t){t.stop()});mic=null;return}',
-    ' if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return;',
+    ' if(mic){mic.stream.getTracks().forEach(function(t){t.stop()});',
+    '  if(micSrc){try{micSrc.disconnect()}catch(e){}micSrc=null}',
+    '  if(micAc&&micAc.close){micAc.close().catch(function(){});micAc=null}mic=null;micLevel=0;return}',
+    ' if(micPending)return;',
+    ' if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return;micPending=true;',
     ' navigator.mediaDevices.getUserMedia({audio:true}).then(function(stream){',
-    '  var ac=new (window.AudioContext||window.webkitAudioContext)(),src=ac.createMediaStreamSource(stream),an=ac.createAnalyser();',
-    '  an.fftSize=1024;src.connect(an);mic={stream:stream,an:an,buf:new Uint8Array(an.fftSize)};',
-    ' }).catch(function(){})',
+    '  if(mic){stream.getTracks().forEach(function(t){t.stop()});micPending=false;return}',
+    '  var Ctor=window.AudioContext||window.webkitAudioContext;',
+    '  if(micAc){micAc.close().catch(function(){})}',
+    '  var ac=micAc=new Ctor(),src=micSrc=ac.createMediaStreamSource(stream),an=ac.createAnalyser();',
+    '  an.fftSize=1024;src.connect(an);mic={stream:stream,an:an,buf:new Uint8Array(an.fftSize)};micPending=false;',
+    ' }).catch(function(){micPending=false})',
     '}',
     'function frame(){',
-    ' var now=performance.now()/1000,dt=Math.min(.05,now-last);last=now;',
-    ' if(!paused)clock+=dt;var t=clock-t0;',
-    ' if(mic){mic.an.getByteTimeDomainData(mic.buf);var s=0;for(var i=0;i<mic.buf.length;i++){var v=(mic.buf[i]-128)/128;s+=v*v}micLevel=Math.min(1,Math.sqrt(s/mic.buf.length)*4)}',
+    ' var now=performance.now()/1000;if(paused)clock.pause(now);else clock.resume(now);var t=clock.tick(now);',
+    ' if(mic){mic.an.getByteTimeDomainData(mic.buf);var s=0;for(var i=0;i<mic.buf.length;i++){var v=(mic.buf[i]-128)/128;s+=v*v}micLevel=Math.min(1,Math.sqrt(s/mic.buf.length)*LF.engine.MIC_GAIN)}',
     ' var live=LF.engine.liveFor(P,t,{ptr:ptr,micLevel:micLevel});',
     ' API.lastLive=live;',
     ' var d=(P.timeline&&P.timeline.duration)||10;',
@@ -105,10 +112,10 @@
     ' var v=LF.engine.resolve(P,{time:tt,motionTime:mt,motion:mo,events:P.events||[],live:live});',
     ' API.lastValues=v;',
     ' R.draw(ctx,P,v,{});',
-    ' if(q.has("debug")&&t>1.2&&document.title.indexOf("PLAYER")<0){',
+    ' if(q.has("debug")&&!debugDone){',
     '  var pc=document.createElement("canvas");pc.width=pc.height=20;var px=pc.getContext("2d");px.drawImage(c,0,0,20,20);',
     '  var pd=px.getImageData(0,0,20,20).data,f=0;for(var k=3;k<pd.length;k+=4)if(pd[k]>8)f++;',
-    '  document.title="PLAYER "+(f>20?"OK":"EMPTY")+" pixels="+f',
+    '  if(f>20||t>=4){document.title="PLAYER "+(f>20?"OK":"EMPTY")+" pixels="+f;debugDone=true}',
     ' }',
     ' if(!q.has("static"))requestAnimationFrame(frame)',
     '}',
@@ -128,7 +135,7 @@
   function buildPlayerHtml(project, src) {
     var title = (project.meta.name || '我的形象').replace(/[<>&"]/g, '');
     return PLAYER_TPL.split('__ENGINE__').join(src)
-      .split('__PROJECT__').join(JSON.stringify(project).replace(/</g, '\\u003c'))
+      .split('__PROJECT__').join(JSON.stringify(project).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029'))
       .split('__TITLE__').join(title);
   }
 
@@ -232,24 +239,35 @@
 
   /* ------------------------------------------------------------ WebM 录制 */
   X.exportWebm = function () {
+    if (X.recording) return LF.toast('已有录制在进行中', 'warn'); // 连点会生成两个 MediaRecorder 和两份下载
     if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
       return LF.toast('当前浏览器不支持画布录制，请使用最新版 Chrome / Edge', 'warn');
     }
-    var p = LF.project, w = p.canvas.w, h = p.canvas.h;
+    X.recording = true;
+    // 录制期间冻结工程快照：tick 每帧若读实时 LF.project，用户拖滑杆 / 缩短时间轴
+    // 会让画面按新值走、却按旧 dur 停止，成品与所见不一致。
+    var p = U.deep(LF.project), w = p.canvas.w, h = p.canvas.h;
+    E.invalidate(p);
     var c = document.createElement('canvas'); c.width = w; c.height = h;
     var ctx = c.getContext('2d');
-    var stream = c.captureStream(30);
     var mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].filter(function (m) {
       return MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m);
     })[0];
-    if (!mime) return LF.toast('浏览器没有可用的 WebM 编码器', 'warn');
+    if (!mime) { X.recording = false; return LF.toast('浏览器没有可用的 WebM 编码器', 'warn'); }
+    var stream = c.captureStream(30);
     var rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6000000 });
-    var chunks = [], dur = U.clamp(p.timeline.duration || 10, 3, 30), t0 = performance.now() / 1000;
+    var chunks = [], dur = U.clamp(p.timeline.duration || 10, 3, 600), t0 = performance.now() / 1000;
+    // 之前静默钳到 30s，与时间轴允许的 600s 不符；现在按真实时长录制，
+    // 但对超长录制给出体积提示（6Mbps × 600s 可达数百 MB）。
+    if (dur > 60) LF.toast('将录制 ' + dur + ' 秒，文件可能达数百 MB，请耐心等待', 'warn');
     rec.ondataavailable = function (e) { if (e.data.size) chunks.push(e.data); };
     rec.onerror = function (e) {
+      X.recording = false;
+      stream.getTracks().forEach(function (t) { t.stop(); }); // 编码器异常也要释放采集轨道
       LF.toast('录制失败：' + ((e && e.error && e.error.message) || '浏览器编码器异常'), 'err');
     };
     rec.onstop = function () {
+      X.recording = false;
       stream.getTracks().forEach(function (t) { t.stop(); });
       if (!chunks.length) { LF.toast('录制没有产生数据，请重试', 'err'); return; }
       U.download(new Blob(chunks, { type: 'video/webm' }), safeName() + '-' + stamp() + '.webm');
@@ -336,6 +354,15 @@
   var EVENT_KINDS = ['blink', 'nod', 'tilt', 'sway', 'expression'];
   var BACKGROUNDS = ['checker', 'dark', 'green', 'white', 'transparent'];
   function num(v, fallback) { return typeof v === 'number' && isFinite(v) ? v : fallback; }
+  /** ID 会进入 data-* 属性与 CSS 选择器，收敛为 [A-Za-z0-9_-] 且拒绝原型污染键。
+   *  这是存储型 XSS 的根因修复：即使某处漏了转义，危险字符也无法进入 id。 */
+  var RESERVED_KEYS = ['__proto__', 'constructor', 'prototype'];
+  function safeId(raw, prefix) {
+    var s = typeof raw === 'string' ? raw.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) : '';
+    if (!s || RESERVED_KEYS.indexOf(s) >= 0) s = prefix + '_' + U.uid('x').slice(-6);
+    return s;
+  }
+  X.safeId = safeId;
   /** 等距降采样到上限：保留首尾与整体形状，用于约束来自脏工程的异常海量采样点。
    *  mapFn 负责把源元素转成合法值。返回的数组长度 = min(len, cap)。 */
   function boundedSamples(arr, cap, mapFn) {
@@ -352,7 +379,12 @@
    *  降级为占位 PNG，兑现「单坏图层不拖垮整包」的承诺，也让工程 JSON 不留垃圾串。
    *  只扫头部，不扫描数 MB base64。 */
   function safeImageSrc(src) {
-    return (typeof src === 'string' && /^data:image\/[^;,]+;base64,/i.test(src)) ? src : BLANK_PNG;
+    if (typeof src !== 'string') return BLANK_PNG;
+    var m = /^data:image\/([A-Za-z0-9.+-]+);base64,([A-Za-z0-9+/=]*)$/i.exec(src);
+    // 必须匹配完整字符串：MIME 段与 base64 段都不允许出现引号 / 尖括号 / 空白，
+    // 否则 src 拼进 <img src="..."> 时可闭合属性注入 onerror。
+    if (!m || !m[1] || !m[2] || m[2].length % 4 !== 0) return BLANK_PNG;
+    return src;
   }
   function point(v, def) {
     return (v && typeof v === 'object' && isFinite(v.x) && isFinite(v.y))
@@ -363,6 +395,15 @@
   X.normalize = function (p) {
     var warn = [];
     function flag(msg) { if (warn.indexOf(msg) < 0) warn.push(msg); }
+    /** 集合条目上限：手改 / 外部生成的工程可能塞入万级条目，导致每帧全量遍历卡死。
+     *  用 slice 截断并明确告警，保留前 N 项（工程序列表有顺序语义）。 */
+    function cap(arr, n, label) {
+      if (Array.isArray(arr) && arr.length > n) {
+        flag(label + '过多，已截断到 ' + n + ' 项');
+        return arr.slice(0, n);
+      }
+      return arr;
+    }
     p.format = 'ruic-studio-project';
     p.version = num(p.version, 1);
 
@@ -386,12 +427,13 @@
     });
 
     var ids = Object.create(null);
-    p.parts = (Array.isArray(p.parts) ? p.parts : []).map(function (q, i) {
+    p.parts = cap(Array.isArray(p.parts) ? p.parts : [], 256, '图层').map(function (q, i) {
       q = (q && typeof q === 'object') ? q : {};
-      var id = (typeof q.id === 'string' && q.id) ? q.id : 'p_' + i;
+      var id = safeId(q.id, 'p');
+      if (id !== q.id) flag('图层 ID 含非法字符已净化');
       if (ids[id]) { id = id + '_' + i; flag('重复部件 ID 已重命名'); }
       ids[id] = 1; q.id = id;
-      q.name = (typeof q.name === 'string' && q.name) ? q.name : ('部件 ' + (i + 1));
+      q.name = (typeof q.name === 'string' && q.name) ? q.name.slice(0, 256) : ('部件 ' + (i + 1));
       q.kind = typeof q.kind === 'string' ? q.kind : 'custom';
       q.group = q.group === 'body' ? 'body' : 'head';
       var fixedSrc = safeImageSrc(q.src);
@@ -399,7 +441,7 @@
       q.src = fixedSrc;
       var sprites = {};
       if (q.sprites && typeof q.sprites === 'object') {
-        Object.keys(q.sprites).forEach(function (k) {
+        Object.keys(q.sprites).slice(0, 64).forEach(function (k) {
           var fixedSp = safeImageSrc(q.sprites[k]);
           if (fixedSp !== q.sprites[k]) flag('差分「' + k + '」素材无效，已用占位图');
           sprites[k] = fixedSp;
@@ -407,7 +449,7 @@
       }
       q.sprites = sprites;
       var wp = q.warp && typeof q.warp === 'object' ? q.warp : {};
-      var pts = Array.isArray(wp.points) ? wp.points.map(function (v) { return num(v, 0); }) : [0, 0, 0, 0, 0];
+      var pts = Array.isArray(wp.points) ? wp.points.slice(0, 64).map(function (v) { return num(v, 0); }) : [0, 0, 0, 0, 0];
       if (pts.length < 2) pts = [0, 0];
       q.warp = { enabled: !!wp.enabled, points: pts };
       q.pivot = point(q.pivot, { x: cw / 2, y: ch / 2 });
@@ -427,9 +469,9 @@
       });
     }
 
-    p.params = (Array.isArray(p.params) && p.params.length ? p.params : LF.defaultParams()).map(function (q, i) {
+    p.params = cap(Array.isArray(p.params) && p.params.length ? p.params : LF.defaultParams(), 128, '参数').map(function (q, i) {
       q = (q && typeof q === 'object') ? q : {};
-      q.id = (typeof q.id === 'string' && q.id) ? q.id : 'ParamCustom_' + i;
+      q.id = safeId(q.id, 'ParamCustom');
       q.name = (typeof q.name === 'string' && q.name) ? q.name : q.id;
       q.group = (typeof q.group === 'string' && q.group) ? q.group : '自定义';
       q.unit = typeof q.unit === 'string' ? q.unit : '';
@@ -440,50 +482,51 @@
       q.value = U.clamp(num(q.value, q.def), mn, mx);
       return q;
     });
-    var pmap = {};
+    var pmap = Object.create(null);
     p.params.forEach(function (q) { pmap[q.id] = q; });
 
     var partIds = Object.create(null);
     p.parts.forEach(function (q) { partIds[q.id] = 1; });
-    p.bindings = (Array.isArray(p.bindings) ? p.bindings : []).filter(function (b) {
+    p.bindings = cap(Array.isArray(p.bindings) ? p.bindings : [], 2048, '绑定').filter(function (b) {
       var keep = b && pmap[b.param] && partIds[b.part] && Array.isArray(b.keys) && b.keys.length >= 2;
       if (!keep) flag('已移除失效绑定');
       return keep;
     }).map(function (b) {
-      b.id = b.id || U.uid('b');
+      b.id = safeId(b.id, 'b');
       b.channel = typeof b.channel === 'string' ? b.channel : 'x';
       b.easing = b.easing === 'linear' ? 'linear' : 'smooth';
       b.gain = num(b.gain, 1);
       var rawKeys = b.keys;
-      // 曲线每帧由 sortedBy 做 O(n) 有序性检查；异常海量点会持续掉帧。
-      // 512 点已远超手工可调精度，等距降采样保留整体形状。
-      b.keys = boundedSamples(rawKeys, 512, function (k) {
+      // 曲线每帧由 sortedBy 做 O(n) 有序性检查与线性区间查找；512 点时单次约
+      // 672ns（3 点的 27×），满配绑定会造成可测量掉帧。128 点已远超手工可调精度，
+      // 等距降采样保留整体形状。
+      b.keys = boundedSamples(rawKeys, 128, function (k) {
         return { p: U.clamp(num(k && k.p, 0), 0, 1), v: U.clamp(num(k && k.v, 0), -1, 1) };
       });
-      if (rawKeys.length > 512) flag('绑定曲线控制点过多，已降采样');
+      if (rawKeys.length > 128) flag('绑定曲线控制点过多，已降采样到 128 点');
       return b;
     });
 
-    p.expressions = (Array.isArray(p.expressions) ? p.expressions : LF.defaultExpressions()).map(function (e, i) {
+    p.expressions = cap(Array.isArray(p.expressions) ? p.expressions : LF.defaultExpressions(), 64, '表情').map(function (e, i) {
       e = (e && typeof e === 'object') ? e : {};
-      e.id = e.id || U.uid('ex');
+      e.id = safeId(e.id, 'ex');
       e.name = (typeof e.name === 'string' && e.name) ? e.name : ('表情 ' + (i + 1));
       e.emoji = typeof e.emoji === 'string' ? e.emoji : '✨';
-      var vals = {};
+      var vals = Object.create(null);
       if (e.values && typeof e.values === 'object') Object.keys(e.values).forEach(function (k) {
         if (pmap[k]) vals[k] = U.clamp(num(e.values[k], pmap[k].def), pmap[k].min, pmap[k].max);
       });
       e.values = vals;
       return e;
     });
-    p.motions = (Array.isArray(p.motions) ? p.motions : LF.defaultMotions()).map(function (m, i) {
+    p.motions = cap(Array.isArray(p.motions) ? p.motions : LF.defaultMotions(), 64, '动作').map(function (m, i) {
       m = (m && typeof m === 'object') ? m : {};
-      m.id = m.id || U.uid('mo');
+      m.id = safeId(m.id, 'mo');
       m.name = (typeof m.name === 'string' && m.name) ? m.name : ('动作 ' + (i + 1));
       m.duration = U.clamp(num(m.duration, 2), .1, 600);
       m.fps = U.clamp(num(m.fps, 30), 1, 120);
       m.loop = m.loop !== false;
-      m.tracks = (Array.isArray(m.tracks) ? m.tracks : []).filter(function (t) {
+      m.tracks = cap(Array.isArray(m.tracks) ? m.tracks : [], 128, '动作轨道').filter(function (t) {
         return t && pmap[t.param] && Array.isArray(t.keys) && t.keys.length;
       }).map(function (t) {
         t.keys = t.keys.map(function (k) {
@@ -508,7 +551,7 @@
     var EVENT_MAX = 512;
     if (rawEvents.length > EVENT_MAX) flag('时间轴事件过多，已等距降采样');
     p.events = boundedSamples(rawEvents, EVENT_MAX, function (e) {
-        e.id = e.id || U.uid('ev');
+        e.id = safeId(e.id, 'ev');
         var rawT = Number(e.t); if (!isFinite(rawT)) rawT = 0;
         var clampedT = E.clampEventTime(p, rawT);
         if (Math.abs(clampedT - rawT) > .001) flag('时间轴事件位置已收敛到有效范围');
@@ -519,7 +562,7 @@
         if (e.type === 'expression') {
           var okEx = p.expressions.some(function (x) { return x.id === e.expressionId; });
           if (!okEx) {
-            e.expressionId = p.expressions.length ? p.expressions[0].id : null;
+            e.expressionId = p.expressions.length ? safeId(p.expressions[0].id, 'ex') : null;
             flag('表情事件目标已修正');
           }
         }
@@ -548,6 +591,9 @@
     if (du && !/^data:[^;,]+;base64,/i.test(du)) {
       du = null; flag('无效的配音数据已忽略');
     }
+    // 头部合法不代表 base64 载荷合法："data:audio/wav;base64,!!!!bad" 会通过上面的
+    // 正则却解不出字节，导入后播放器静默无声。这里实际解码一次确认载荷完整。
+    if (du && !U.dataUrlBytes(du)) { du = null; flag('配音数据载荷损坏已忽略'); }
     // 波形包络正常为 500 点。手改 / 外部生成的工程可能塞入海量采样点，
     // 既拖慢每次 normalize，又会被原样写进 localStorage 与导出 JSON（挤爆配额）。
     //超过上限时等距降采样，保留整体包络形状而非直接截断后段。
@@ -561,7 +607,24 @@
       packedName: packed,
       peaks: peaks
     };
-    p.source = (p.source && typeof p.source === 'object') ? p.source : null;
+    // source 来自导入文件的元数据，可能是任意 JSON：name 必须收敛为字符串，
+    // width/height 必须是有限数，否则阶段 1 的 name.slice() 会抛错导致面板白屏，
+    // width 拼进 innerHTML 时还会携带事件属性（存储型 XSS）。
+    var rawSource = (p.source && typeof p.source === 'object') ? p.source : null;
+    if (!rawSource) p.source = null;
+    else {
+      var sn = typeof rawSource.name === 'string' ? rawSource.name : '';
+      var sw = num(rawSource.width, 0), sh = num(rawSource.height, 0);
+      // source.dataUrl 为空必须保持 null（下游据此判断能否重建分层）；
+      // 非空串则与 part.src 走同一套安全校验，避免畸形 dataUrl 进入工程。
+      var fixedSource = typeof rawSource.dataUrl === 'string' ? safeImageSrc(rawSource.dataUrl) : null;
+      if (sn !== rawSource.name || sw !== rawSource.width || sh !== rawSource.height ||
+          fixedSource !== rawSource.dataUrl) flag('素材元信息已规范化');
+      p.source = {
+        name: sn.slice(0, 256), width: sw, height: sh,
+        dataUrl: fixedSource, auto: rawSource.auto
+      };
+    }
     p.meta = (p.meta && typeof p.meta === 'object') ? p.meta : {};
     p.meta.name = (typeof p.meta.name === 'string' && p.meta.name) ? p.meta.name : '导入的形象';
     p.meta.id = p.meta.id || U.uid('avatar');

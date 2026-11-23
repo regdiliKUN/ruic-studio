@@ -3,6 +3,11 @@
   'use strict';
   var LF = (window.LF = window.LF || {});
   var E = LF.engine;
+  // 脚本顺序守卫：core.js 依赖 engine.js 先加载。过去顺序错误时 E 为 undefined，
+  // 直到某个 mutate/ seek 才以难以定位的 TypeError 崩溃；这里提前给出明确错误。
+  if (!E || typeof E.invalidate !== 'function') {
+    throw new Error('core.js 必须在 engine.js 之后加载（缺少 LF.engine）');
+  }
 
   /* --------------------------------------------------------------- 通用工具 */
   var U = (LF.utils = {});
@@ -13,10 +18,13 @@
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   };
-  U.uid = function (p) { return (p || 'id') + '_' + Math.random().toString(36).slice(2, 9); };
+  var uidSeq = 0;
+  U.uid = function (p) { return (p || 'id') + '_' + Date.now().toString(36) + (uidSeq++).toString(36) + Math.random().toString(36).slice(2, 6); };
   U.clamp = function (v, a, b) { return v < a ? a : v > b ? b : v; };
   U.fmtTime = function (t) {
-    t = Math.max(0, t || 0);
+    t = Number(t);
+    if (!isFinite(t)) return '00:00.00'; // Infinity / NaN 曾产生 "Infinity:00NaN"
+    t = Math.max(0, t);
     var m = Math.floor(t / 60), s = t - m * 60;
     return String(m).padStart(2, '0') + ':' + s.toFixed(2).padStart(5, '0');
   };
@@ -137,7 +145,7 @@
   }
   ZIP.cleanName = cleanZipName; // 导出包里给音频等附加资源复用同一套路径规范
   function dosStamp(d) {
-    var year = Math.max(1980, d.getFullYear());
+    var year = Math.min(2107, Math.max(1980, d.getFullYear())); // DOS 日期年份仅 7 位，>2107 会溢出回 1980
     return {
       time: (d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2),
       date: ((year - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()
@@ -145,7 +153,7 @@
   }
   ZIP.write = function (files) {
     files = files || [];
-    if (files.length > 65535) throw new Error('角色包条目过多（超过 65535）');
+    if (files.length >= 65535) throw new Error('角色包条目过多（最多 65534）'); // 0xffff 在读侧是 ZIP64 哨兵
     var enc = new TextEncoder(), locals = [], centrals = [], offset = 0;
     var stamp = dosStamp(new Date()), seen = Object.create(null);
     files.forEach(function (f) {
@@ -206,7 +214,15 @@
     // EOCD 只可能位于末尾 22 字节 + 至多 65535 字节注释之前
     var min = Math.max(0, b.length - 22 - 65535), eocd = -1;
     for (var i = b.length - 22; i >= min; i--) {
-      if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+      // 必须要求 eocd+22+commentLen 恰好等于文件末尾。只用 "> b.length" 会被
+      // 注释里伪造的 EOCD 欺骗：攻击者把真 EOCD 的注释长度指到伪签名上，
+      // 读侧就会解析空目录、静默丢掉全部条目（包括 project.json）。
+      if (v.getUint32(i, true) !== 0x06054b50) continue;
+      if (i + 22 + v.getUint16(i + 20, true) !== b.length) continue;
+      // 还需满足标准布局：中央目录紧邻 EOCD 之前结束。攻击者在真 EOCD 的注释区
+      // 追加伪 EOCD（count=0/cdOff=0）时，该条件不成立，从而被跳过。
+      if (v.getUint32(i + 16, true) + v.getUint32(i + 12, true) !== i) continue;
+      eocd = i; break;
     }
     if (eocd < 0) zipFail('缺少 ZIP 目录（不是有效的角色包）');
     fits(eocd, 22, '目录尾');
@@ -234,6 +250,16 @@
       fits(lo, 30, '本地文件头（' + name + '）');
       if (v.getUint32(lo, true) !== 0x04034b50) zipFail('本地头签名错误：' + name);
       var ln = v.getUint16(lo + 26, true), le = v.getUint16(lo + 28, true);
+      // 中央目录与本地头必须一致：不一致说明包被拼接 / 篡改，静默信任会读到错误数据
+      var cCrc = v.getUint32(p + 16, true), cSize = v.getUint32(p + 20, true);
+      var lCrc = v.getUint32(lo + 14, true), lSize = v.getUint32(lo + 18, true);
+      fits(lo + 30, ln, '本地头文件名（' + name + '）');
+      var localName = dec.decode(b.subarray(lo + 30, lo + 30 + ln));
+      var lFlags = v.getUint16(lo + 6, true);
+      var streamed = !!(lFlags & 0x08); // bit 3: 流式包，本地头 crc/size 为 0，真值在中央目录
+      if (localName !== name || (!streamed && (lSize !== cSize || (cCrc !== 0 && lCrc !== cCrc)))) {
+        zipFail('「' + name + '」本地头与目录信息不一致，文件可能损坏或被改动');
+      }
       var start = lo + 30 + ln + le;
       fits(start, csize, '文件数据（' + name + '）');
       var data = b.subarray(start, start + csize);
@@ -244,10 +270,16 @@
       if (wantCrc !== 0 && method === 0 && crc32(data) !== wantCrc) {
         zipFail('「' + name + '」内容校验失败，文件可能损坏或被改动，请重新导出角色包');
       }
-      if (method === 0) out[name] = data;
+      if (method === 0) {
+        if (Object.prototype.hasOwnProperty.call(out, name)) zipFail('包内存在重复条目「' + name + '」');
+        out[name] = data;
+      }
       else zipFail('条目使用压缩算法，请用本软件重新导出：' + name);
       p += 46 + nlen + elen + clen;
     }
+    // 条目数被改小会让后续目录项被静默忽略（丢文件却不报错）；
+    // 解析终点必须恰好落在中央目录末尾。
+    if (p !== cdOff + cdSize) zipFail('中央目录条目数与目录长度不符，文件可能损坏或被改动');
     return out;
   };
 
@@ -335,7 +367,7 @@
     return {
       format: 'ruic-studio-project', version: 1,
       meta: { id: U.uid('avatar'), name: name || '我的形象', created: now, updated: now, note: '' },
-      canvas: { w: built.canvas.w, h: built.canvas.h, background: 'checker' },
+      canvas: { w: built.canvas.w, h: built.canvas.h },
       source: built.source || null,
       anchors: built.anchors,
       parts: built.parts,
@@ -364,15 +396,33 @@
   /* --------------------------------------------------------------- 状态与事件 */
   var listeners = {};
   LF.bus = {
-    on: function (evt, fn) { (listeners[evt] = listeners[evt] || []).push(fn); },
-    emit: function (evt, payload) { (listeners[evt] || []).forEach(function (f) { try { f(payload); } catch (e) { console.error('[bus]', evt, e); } }); }
+    on: function (evt, fn) {
+      // 非函数监听器会在 emit 时才抛错，位置远离注册点难以排查；在注册处拒绝。
+      if (typeof fn !== 'function') return;
+      (listeners[evt] = listeners[evt] || []).push(fn);
+    },
+    emit: function (evt, payload) {
+      (listeners[evt] || []).forEach(function (f) {
+        try { f(payload); }
+        catch (e) {
+          // 监听器抛错过去只 console.error，页面仍显示 READY 而面板已停止刷新。
+          // 记入状态计数并通知 UI，让静默故障可观察（不 rethrow，避免打断业务流）。
+          LF.state.listenerErrors = (LF.state.listenerErrors || 0) + 1;
+          try { console.error('[bus]', evt, e); } catch (e2) { }
+          if (typeof LF.bus.onError === 'function') {
+            try { LF.bus.onError(evt, e); } catch (e3) { }
+          }
+        }
+      });
+    },
+    onError: null
   };
   LF.state = {
     step: 1, selectedPart: null, tool: 'select', zoom: 1, panX: 0, panY: 0,
     view: 'animate', playing: false, time: 0, activeMotion: null, activeExpression: null,
     polygon: [], polygonClosed: false, showWarp: false, isolate: null,
-    dirty: false, live: {}, pointer: { x: .5, y: .5 }, micLevel: 0, audioLevel: 0,
-    paramsCollapsed: {}, bindingSelected: null, recording: null
+    dirty: false, pointer: { x: .5, y: .5 }, audioLevel: 0,
+    bindingSelected: null
   };
   LF.project = null;
   var undoStack = [], redoStack = [];
@@ -421,7 +471,9 @@
   LF.ensureSelection = function (p) {
     p = p || LF.project;
     if (!p || !p.parts) return;
-    var ids = {}, bids = {}, pids = {}, mids = {}, eids = {};
+    // 以用户 id 为键的字典必须无原型：否则 id='__proto__' 时 ids[id] 命中 Object.prototype，
+    // 幽灵引用无法通过守卫被清除（未被 normalize 的旧档 / 外部脚本可能构造这种 id）。
+    var ids = Object.create(null), bids = Object.create(null), pids = Object.create(null), mids = Object.create(null), eids = Object.create(null);
     (p.parts || []).forEach(function (q) { ids[q.id] = 1; });
     (p.bindings || []).forEach(function (b) { bids[b.id] = 1; });
     (p.params || []).forEach(function (q) { pids[q.id] = 1; });
@@ -436,6 +488,8 @@
   };
 
   LF.setProject = function (p, label) {
+    // 换工程必须清空撤销栈：否则 Ctrl+Z 会退回上一份工程（语义上不是"编辑"）。
+    LF.clearHistory();
     LF.project = p;
     E.invalidate(p);
     if (LF.renderer) LF.renderer.prepare(p);
@@ -457,9 +511,38 @@
   };
   LF.mutate = function (label, fn) {
     if (!LF.project) return;
-    undoStack.push(historySnapshot(LF.project));
+    var snap = historySnapshot(LF.project);
+    undoStack.push(snap);
     if (undoStack.length > 40) undoStack.shift();
     redoStack.length = 0;
+    try { fn(LF.project); }
+    catch (e) {
+      // fn 抛错时撤销栈里留着"什么都没改"的快照，Ctrl+Z 会凭空回退一步并丢失 redo。
+      // 把栈恢复原状再重新抛出，让调用方的 catch 正常显示错误。
+      var i = undoStack.lastIndexOf(snap);
+      if (i >= 0) undoStack.splice(i, 1);
+      throw e;
+    }
+    E.invalidate(LF.project);
+    LF.project.meta.updated = Date.now();
+    LF.ensureSelection(LF.project);
+    LF.state.dirty = true;
+    LF.bus.emit('change', label || '修改');
+  };
+  /** 连续拖拽专用：按下时捕获快照（无副作用），松开且确有变化时再提交。
+   *  避免旧实现「pointerdown 空 mutate + 结束时再 mutate」产生的空撤销条目与中间态。 */
+  LF.takeSnapshot = function () { return LF.project ? historySnapshot(LF.project) : null; };
+  LF.pushSnapshot = function (snap, emit) {
+    if (!snap) return;
+    undoStack.push(snap);
+    if (undoStack.length > 40) undoStack.shift();
+    redoStack.length = 0;
+    LF.state.dirty = true;
+    if (emit !== false) LF.bus.emit('change', '编辑');
+  };
+  /** 与 mutate 相同的字段更新与刷新，但不写历史。用于「外部已提交快照」的组合操作 */
+  LF.applyQuiet = function (label, fn) {
+    if (!LF.project) return;
     fn(LF.project);
     E.invalidate(LF.project);
     LF.project.meta.updated = Date.now();
@@ -474,6 +557,8 @@
     E.invalidate(LF.project);
     if (LF.renderer) LF.renderer.prepare(LF.project);
     LF.ensureSelection(LF.project);
+    // 撤销改变了工程内容，必须重新标脏；否则「编辑→保存→撤销→关页」会把撤销结果丢掉
+    LF.state.dirty = true;
     LF.bus.emit('project:replace', '撤销'); LF.bus.emit('change', '撤销');
     LF.toast('已撤销', 'ok');
   };
@@ -484,6 +569,8 @@
     E.invalidate(LF.project);
     if (LF.renderer) LF.renderer.prepare(LF.project);
     LF.ensureSelection(LF.project);
+    // 同撤销：重做后的工程与本机快照不一致，必须标脏
+    LF.state.dirty = true;
     LF.bus.emit('project:replace', '重做'); LF.bus.emit('change', '重做');
     LF.toast('已重做', 'ok');
   };
@@ -495,6 +582,15 @@
   LF.setViewPref = function (key, value) {
     if (!LF.project || !LF.project.settings) return;
     if (key !== 'grid' && key !== 'background') return;
+    // 视图偏好虽不进撤销栈，但仍会导出到工程 JSON；值必须校验，
+    // 否则运行期写入 url(...) 或负网格会绕过 normalize 直达渲染层。
+    if (key === 'grid') {
+      var g = Number(value);
+      value = isFinite(g) ? U.clamp(g, 0, 200) : 0;
+    } else {
+      var ok = ['checker', 'dark', 'green', 'white', 'transparent'];
+      if (ok.indexOf(value) < 0) return;
+    }
     LF.project.settings[key] = value;
     LF.state.dirty = true;
     LF.bus.emit('view-pref', key);
@@ -534,25 +630,48 @@
   LF.loadLocal = function () {
     LF.state.audioOmittedFromLocal = false;
     LF.state.loadWarnings = 0;
+    LF.state.localLoadCorrupt = false;
+    var raw;
+    try { raw = localStorage.getItem(STORE_KEY); }
+    catch (e) { return null; }
+    if (!raw) return null;
     try {
-      var s = localStorage.getItem(STORE_KEY);
-      if (!s) return null;
-      var p = JSON.parse(s);
-      if (!p || p.format !== 'ruic-studio-project') return null;
+      var p = JSON.parse(raw);
+      if (!p || p.format !== 'ruic-studio-project') throw new Error('format 不匹配');
       if (p.audio && p.audio.omittedFromLocal) {
         LF.state.audioOmittedFromLocal = true;
         delete p.audio.omittedFromLocal; // 仅本机快照的临时标记，不进入工程 schema
       }
       if (typeof LF.normalizeProject === 'function')
         LF.state.loadWarnings = LF.normalizeProject(p).length;
+      else {
+        // exporter.js 尚未加载（脚本顺序错误 / 单独加载 core.js）时归一化缺失，
+        // 静默跳过会让脏工程直接进入渲染层引发后续异常，这里显式记录。
+        LF.state.loadWarnings = 0;
+        LF.state.normalizeMissing = true;
+        try { console.error('[RuiC Studio] 归一化模块未加载，存档未经校验'); } catch (e2) { }
+      }
       return p;
-    } catch (e) { return null; }
+    } catch (e) {
+      // 区分「没有存档」与「存档损坏」：后者若静默回落示例，随后自动保存会用示例
+      // 覆盖掉损坏存档，用户失去最后一次可人工抢救的数据。保留原文并阻止自动覆写。
+      LF.state.localLoadCorrupt = true;
+      LF.state.localLoadRaw = raw;
+      try { console.error('[RuiC Studio] 本机存档解析失败，已保留原文：', e); } catch (e2) { }
+      return null;
+    }
   };
   LF.clearLocal = function () { try { localStorage.removeItem(STORE_KEY); } catch (e) { } };
 
   LF.setStep = function (n) {
     LF.state.step = U.clamp(Number(n) || 1, 1, 6);
+    // 跳步时清理临时编辑态：否则圈选浮条、锚点拾取、试动会在别的阶段残留，
+    // 用户点画布时静默改动上一阶段留下的对象。
+    LF.state.polygon = []; LF.state.polygonClosed = false;
+    LF.state.anchorPick = null;
+    LF.state.tool = 'select'; LF.state.showWarp = false;
     LF.bus.emit('step', LF.state.step);
+    LF.bus.emit('stage');
   };
   LF.paramValue = function (id) {
     var p = (LF.project.params || []).filter(function (x) { return x.id === id; })[0];
@@ -569,10 +688,13 @@
     return U.clamp(n, lo, hi);
   };
   LF.setParam = function (id, v, silent) {
+    if (!LF.project) return; // 首帧 startTry 时工程可能尚未载入
     var p = (LF.project.params || []).filter(function (x) { return x.id === id; })[0];
     if (!p) return;
     p.value = LF.clampParam(p, v);
     LF.state.dirty = true;
+    // 值变了就需要重绘，即使 silent 抑制了 UI 事件（静态帧缓存依赖此标记）
+    if (LF.requestRender) LF.requestRender();
     if (!silent) LF.bus.emit('param', id);
   };
   LF.resetPose = function () {

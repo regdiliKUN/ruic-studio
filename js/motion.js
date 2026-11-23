@@ -13,7 +13,7 @@
   M.mic = null;
   M._blinkNext = 0;
   M._blinkEnd = 0;
-  var actx = null, anAudio = null, anMic = null, bufAudio = null, bufMic = null, audioSrc = null;
+  var actx = null, anAudio = null, anMic = null, bufAudio = null, bufMic = null, audioSrc = null, micSrc = null;
   function ac() {
     if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
     if (actx.state === 'suspended') actx.resume();
@@ -24,7 +24,7 @@
     an.getByteTimeDomainData(buf);
     var s = 0;
     for (var i = 0; i < buf.length; i++) { var v = (buf[i] - 128) / 128; s += v * v; }
-    return Math.min(1, Math.sqrt(s / buf.length) * 4.2);
+    return Math.min(1, Math.sqrt(s / buf.length) * E.MIC_GAIN);
   }
 
   /* ------------------------------------------------------------ 实时驱动 */
@@ -45,10 +45,11 @@
       live.ParamGazeX = U.clamp((LF.state.pointer.x - .5) * 2, -1, 1);
       live.ParamGazeY = U.clamp((LF.state.pointer.y - .5) * 2, -1, 1);
     }
-    if (s.blink) {
-      if (!M._blinkNext) M._blinkNext = t + 2.2;
-      if (t > M._blinkNext) { M._blinkEnd = t + .16; M._blinkNext = t + 2.4 + Math.random() * 3.2; }
-      if (t < M._blinkEnd) { live.ParamEyeLOpen = .04; live.ParamEyeROpen = .04; }
+    // 与导出播放器 / WebM / 角色包共用同一套确定性眨眼：此前工作台用 Math.random
+    // 调度且 `if(blink)`，导出用 E.blinkActive 且 `!==false`，导致预览≠成品、
+    // blink:0 时工作台不眨而成品眨。
+    if (s.blink !== false && E.blinkActive(t)) {
+      live.ParamEyeLOpen = .04; live.ParamEyeROpen = .04;
     }
     // 音源优先级：麦克风 > 示例包络 > 正在播放的真实配音 > 离线波形包络。
     // 最后一路让「本机快照剥离配音后重新打开」以及导出的播放器都能继续对口型。
@@ -61,6 +62,13 @@
     LF.state.audioLevel = mouth;
     if (mouth > .005) live.ParamMouthOpen = mouth;
     return live;
+  };
+
+  /** 关闭工作台持有的 AudioContext（页面卸载时释放底层音频资源） */
+  M.disposeAudio = function () {
+    try { if (audioSrc) audioSrc.disconnect(); if (anAudio) anAudio.disconnect(); if (anMic) anMic.disconnect(); } catch (e) { }
+    try { if (actx && actx.close) actx.close().catch(function () { }); } catch (e) { }
+    actx = null; anAudio = anMic = null; bufAudio = bufMic = null; audioSrc = micSrc = null;
   };
 
   /* ------------------------------------------- 音频元素与工程状态同步 */
@@ -105,19 +113,34 @@
       var arr = U.dataUrlBytes(dataUrl).buffer;
       var ctx = ac();
       var audioBuf = await ctx.decodeAudioData(arr.slice(0));
-      var ch = audioBuf.getChannelData(0), N = 500, peaks = [];
+      // 取所有声道的包络最大值：人声若只在右声道，只读 channel 0 会得到全 0 peaks。
+      var channels = [];
+      for (var ci = 0; ci < audioBuf.numberOfChannels; ci++) channels.push(audioBuf.getChannelData(ci));
+      var ch = channels[0] || new Float32Array(0), N = 500, peaks = [];
       for (var i = 0; i < N; i++) {
         var a = Math.floor(i * ch.length / N), b = Math.floor((i + 1) * ch.length / N), mx = 0;
-        for (var j = a; j < b; j += Math.max(1, Math.floor((b - a) / 60))) mx = Math.max(mx, Math.abs(ch[j]));
+        for (var j = a; j < b; j += Math.max(1, Math.floor((b - a) / 60))) {
+          for (var cj = 0; cj < channels.length; cj++) mx = Math.max(mx, Math.abs(channels[cj][j]));
+        }
         peaks.push(mx);
       }
       dropAudio();
+      // 时间轴会被钳制到 [6,60] 秒，而 peaks 是按真实音频长度采的。
+      // 二者不一致时 voiceLevel 会把时间映射到错误的采样点（短音频口型整体错位）。
+      // 这里按「时间轴时长」重采样：超出音频的部分补 0（静音），超长音频按比例截断。
+      var dur = Math.min(60, Math.max(6, Math.round(audioBuf.duration)));
+      var ratio = audioBuf.duration > 0 ? audioBuf.duration / dur : 1;
+      var aligned = [];
+      for (var ai = 0; ai < N; ai++) {
+        var src = Math.floor(ai * ratio);
+        aligned.push(src < peaks.length ? peaks[src] : 0);
+      }
       var el = new Audio(dataUrl); el.preload = 'auto'; el._dataUrl = dataUrl;
       M.audioEl = el; M.demoEnvelope = false;
       wireAudio();
       LF.mutate('导入配音', function (p) {
-        p.audio = { name: file.name, dataUrl: dataUrl, packedName: null, peaks: peaks };
-        p.timeline.duration = Math.min(60, Math.max(6, Math.round(audioBuf.duration)));
+        p.audio = { name: file.name, dataUrl: dataUrl, packedName: null, peaks: aligned };
+        p.timeline.duration = dur;
       });
       LF.toast('配音已导入，时间轴按音频长度对齐', 'ok');
     } catch (e) { console.error(e); LF.toast('音频解码失败：' + e.message, 'err'); }
@@ -130,18 +153,29 @@
   };
   M.toggleMic = async function () {
     if (M.mic) {
-      M.mic.getTracks().forEach(function (t) { t.stop(); }); M.mic = null;
+      M.mic.getTracks().forEach(function (t) { t.stop(); });
+      try { if (micSrc) micSrc.disconnect(); if (anMic) anMic.disconnect(); } catch (e) { }
+      micSrc = null; anMic = null; bufMic = null;
+      M.mic = null;
       LF.toast('麦克风已关闭', 'ok'); return;
     }
+    // 与两个播放器一致：授权返回前的连点守卫，避免生成两条流、第一路轨道泄漏
+    if (M.micPending) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return LF.toast('当前环境不支持麦克风', 'warn');
+    M.micPending = true;
     try {
       var stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // 授权期间用户又关掉了（或二次点击被守卫拦下但状态改变）→ 丢弃新流
+      if (M.mic) { stream.getTracks().forEach(function (t) { t.stop(); }); M.micPending = false; return; }
       var ctx = ac(), src = ctx.createMediaStreamSource(stream);
+      if (anMic) { try { anMic.disconnect(); } catch (e) { } }
       anMic = ctx.createAnalyser(); anMic.fftSize = 1024; bufMic = new Uint8Array(anMic.fftSize);
+      micSrc = src;
       src.connect(anMic); // 不连到 destination，避免啸叫
       M.mic = stream;
+      M.micPending = false;
       LF.toast('麦克风已开启，音量将驱动口型', 'ok');
-    } catch (e) { LF.toast('无法访问麦克风：' + e.message, 'err'); }
+    } catch (e) { M.micPending = false; LF.toast('无法访问麦克风：' + e.message, 'err'); }
     M.refreshTimeline();
   };
   M.syncAudio = function () {
@@ -162,7 +196,7 @@
   M.toggle = function () { LF.state.playing ? M.pause() : M.play(); M.refreshTimeline(); };
   M.playMotion = function (id) {
     var m = LF.project.motions.filter(function (x) { return x.id === id; })[0];
-    LF.state.activeMotion = id; LF.state.time = 0; M.play();
+    LF.state.activeMotion = id; LF.seekTime(0); M.play();
     LF.toast('播放动作「' + (m ? m.name : '') + '」', 'ok');
     M.refreshTimeline();
   };
@@ -236,6 +270,12 @@
     } else {
       x.fillStyle = 'rgba(160,175,205,.4)'; x.fillText('未选择动作 · 在左侧点选预设或新建动作', 7, my + g.motion / 2 + 3);
     }
+    // 播放头拖动时同步 ARIA 值，让读屏用户知道当前位置
+    if (cv.getAttribute && typeof cv.setAttribute === 'function') {
+      cv.setAttribute('aria-valuemax', String(d));
+      cv.setAttribute('aria-valuenow', String(Number(LF.state.time.toFixed(2))));
+      cv.setAttribute('aria-valuetext', LF.state.time.toFixed(1) + ' 秒');
+    }
     // 播放头
     var head = LF.state.time * pps;
     x.strokeStyle = '#f2687c'; x.lineWidth = 2;
@@ -255,7 +295,7 @@
 
   /* ------------------------------------------------------------ 初始化 */
   M.init = function () {
-    U.$('#tl-back').onclick = function () { LF.state.time = 0; M.refreshTimeline(); };
+    U.$('#tl-back').onclick = function () { LF.seekTime(0); M.refreshTimeline(); };
     U.$('#tl-play').onclick = M.toggle;
     U.$('#tl-loop').onchange = function () { LF.project.settings.loop = this.checked; LF.state.dirty = true; };
     U.$('#tl-audio').onclick = function () { U.$('#file-audio').click(); };
@@ -267,8 +307,19 @@
       var r = cv.getBoundingClientRect();
       return E.clampEventTime(LF.project, (e.clientX - r.left) / r.width * (LF.project.timeline.duration || 10));
     }
-    cv.onclick = function (e) { LF.state.time = timeAt(e); M.syncAudio(); M.refreshTimeline(); };
+    cv.onclick = function (e) { LF.seekTime(timeAt(e)); M.syncAudio(); M.refreshTimeline(); };
     cv.ondblclick = function (e) { M.addEvent(timeAt(e)); };
+    // 键盘语义：左右键以 0.1s 步进移动播放头，Home/End 跳到首尾，回车添加事件。
+    cv.onkeydown = function (e) {
+      var d = LF.project.timeline.duration || 10;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        LF.seekTime(E.clampEventTime(LF.project, LF.state.time + (e.key === 'ArrowRight' ? .1 : -.1)));
+        M.syncAudio(); M.refreshTimeline();
+      } else if (e.key === 'Home') { e.preventDefault(); LF.seekTime(0); M.syncAudio(); M.refreshTimeline(); }
+      else if (e.key === 'End') { e.preventDefault(); LF.seekTime(E.clampEventTime(LF.project, d)); M.syncAudio(); M.refreshTimeline(); }
+      else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); M.addEvent(LF.state.time); }
+    };
     LF.bus.on('step', function (n) {
       U.$('#timeline-panel').classList.toggle('collapsed', n < 4 || n === 6);
     });
@@ -277,7 +328,17 @@
   };
   M.addEvent = function (t, type) {
     var ty = type || M.eventType;
+    // 非法 type 在工作台静默失效、导出时还被改写成 blink；在入口就拒绝。
+    if (!EVENT_TYPES.some(function (e) { return e[0] === ty; })) {
+      return LF.toast('未知的事件类型：' + ty, 'warn');
+    }
     var time = E.clampEventTime(LF.project, t);
+    // 同一时刻同类型重复添加没有视觉意义（完全重叠、无法分别选中），且能无限堆满工程
+    var dup = (LF.project.events || []).some(function (ev) {
+      return ev.type === ty && Math.abs(ev.t - time) < .02;
+    });
+    if (dup) return LF.toast('该时刻已有同类事件', 'warn');
+    if ((LF.project.events || []).length >= 512) return LF.toast('事件数量已达上限（512）', 'warn');
     var ev = {
       id: U.uid('ev'), t: Number(time.toFixed(2)), type: ty,
       duration: ty === 'sway' || ty === 'expression' ? 1.2 : ty === 'nod' ? .6 : .3,
@@ -302,14 +363,14 @@
     render: function () {
       var p = LF.project;
       var expr = p.expressions.map(function (e) {
-        return '<button class="expr-card ' + (LF.state.activeExpression === e.id ? 'active' : '') + '" data-ex="' + e.id + '">' +
+        return '<button class="expr-card ' + (LF.state.activeExpression === e.id ? 'active' : '') + '" data-ex="' + U.esc(e.id) + '">' +
           '<span class="emo">' + U.esc(e.emoji || '✨') + '</span><b>' + U.esc(e.name) + '</b>' +
-          '<span class="del" data-exdel="' + e.id + '">×</span></button>';
+          '<span class="del" data-exdel="' + U.esc(e.id) + '">×</span></button>';
       }).join('');
       var motions = p.motions.map(function (m) {
-        return '<div class="motion-item ' + (LF.state.activeMotion === m.id ? 'active' : '') + '" data-mo="' + m.id + '">' +
+        return '<div class="motion-item ' + (LF.state.activeMotion === m.id ? 'active' : '') + '" data-mo="' + U.esc(m.id) + '">' +
           '<span class="m-name">' + U.esc(m.name) + '</span><span class="m-dur">' + m.duration.toFixed(1) + 's · ' + m.tracks.length + ' 轨道</span>' +
-          '<button data-model="' + m.id + '" title="删除">×</button></div>';
+          '<button data-model="' + U.esc(m.id) + '" title="删除">×</button></div>';
       }).join('');
       var defMo = (p.timeline && p.timeline.motionId) || '';
       var moOpts = '<option value="">不播放（仅待机与事件）</option>' + p.motions.map(function (m) {
@@ -319,7 +380,7 @@
       var evOpts = EVENT_TYPES.map(function (e) { return '<option value="' + e[0] + '"' + (e[0] === M.eventType ? ' selected' : '') + '>' + e[1] + '</option>'; }).join('');
       var targetId = M.eventExpressionId || LF.state.activeExpression || (p.expressions[0] || {}).id;
       var exOpts = p.expressions.map(function (e) {
-        return '<option value="' + e.id + '"' + (e.id === targetId ? ' selected' : '') + '>' + U.esc(e.name) + '</option>';
+        return '<option value="' + U.esc(e.id) + '"' + (e.id === targetId ? ' selected' : '') + '>' + U.esc(e.name) + '</option>';
       }).join('');
       return '<div class="section"><div class="section-title">表情 <span class="hint">点一下立刻换脸</span></div>' +
         '<div class="expr-grid">' + expr + '</div>' +
@@ -458,7 +519,15 @@
           LF.mutate('切换实时驱动', function (p) { p.settings[k] = !p.settings[k]; });
         };
       });
-      U.$('#lip-gain', root).oninput = function () { LF.project.settings.lipSyncGain = Number(this.value); LF.state.dirty = true; };
+      var gain = U.$('#lip-gain', root);
+      if (gain) {
+        gain.onpointerdown = function () { gain._snap = LF.takeSnapshot(); gain._start = Number(gain.value); };
+        gain.oninput = function () { LF.project.settings.lipSyncGain = Number(this.value); LF.state.dirty = true; };
+        gain.onchange = function () {
+          if (gain._snap && Number(gain.value) !== gain._start) LF.pushSnapshot(gain._snap, false);
+          gain._snap = null;
+        };
+      }
       U.$('#pv-mic', root).onclick = async function () { await M.toggleMic(); LF.shell.renderPanel(); };
       U.$('#pv-demo', root).onclick = function () { M.useDemoEnvelope(); LF.shell.renderPanel(); };
       U.$('#pv-open', root).onclick = M.openPlayer;
@@ -491,7 +560,7 @@
     { id: 'html', icon: 'monitor', title: '独立 HTML 播放器', desc: '单文件，双击即播，无需服务器或联网；适合分享与嵌入网页。', btn: '导出 HTML', fn: function () { LF.exporter.exportStandaloneHtml(); } },
     { id: 'png', icon: 'image', title: '透明 PNG 快照', desc: '当前姿态的透明底图，用于封面、贴纸或缩略图。', btn: '导出 PNG', fn: function () { LF.exporter.exportPng(); } },
     { id: 'webm', icon: 'record', title: 'WebM 动画', desc: '按时间轴录制 30fps 动画。Alpha 保留情况取决于浏览器编码器。', btn: '开始录制', fn: function () { LF.exporter.exportWebm(); } },
-    { id: 'mav', icon: 'layers', title: '.mavatar 兼容描述包', desc: '合并底图 + rig.json + 参数/绑定描述；便于对接其它流水线。', btn: '导出兼容包', fn: function () { LF.exporter.exportMavatar(); } },
+    { id: 'mav', icon: 'layers', title: '.mavatar 参考描述包', desc: '合并底图 + rig.json + 参数/绑定描述；供其它工具参考，不能作为 RuiC-2D 工程直接导入。', btn: '导出描述包', fn: function () { LF.exporter.exportMavatar(); } },
     { id: 'json', icon: 'save', title: '工程 JSON', desc: '纯文本工程备份，可版本管理，也能随时回导继续编辑。', btn: '导出 JSON', fn: function () { LF.exporter.exportJson(); } }
   ];
   LF.panels[6] = {

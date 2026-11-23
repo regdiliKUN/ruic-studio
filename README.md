@@ -47,10 +47,10 @@ node server.mjs
 | 独立 `.html` 播放器 | 单文件，内嵌渲染引擎与全部素材 | 分享、嵌入网页、OBS 浏览器源，不需要服务器 / 联网 |
 | 透明 `.png` | 当前姿态快照 | 封面、贴纸、缩略图 |
 | `.webm` | 按时间轴录制的 30fps 动画 | 短视频素材；Alpha 是否保留取决于浏览器编码器与剪辑软件 |
-| `.mavatar` | 合并底图 + `rig.json` + 参数/绑定描述 | 与其它流水线对接（**不是 Cubism .moc3**） |
+| `.mavatar` | 合并底图 + `rig.json` + 参数/绑定描述 | 供其它工具**参考**（不是 Cubism .moc3，也不能作为 RuiC-2D 工程直接导入） |
 | `.json` | 纯文本工程备份（含配音 base64） | 版本管理、回导继续编辑 |
 
-**关于配音**：在 ④ 导入 WAV/MP3/M4A 后，工作台用 Web Audio 真实音量对口型；导出的播放器受浏览器自动播放策略限制**不会播放声音**，但工程里保存的 500 点波形包络 `audio.peaks` 会让口型按配音节奏开合，WebM 录制同样使用该包络。需要声音时请用 `.yxavatar` 包内 `audio/` 下的原始文件，在 OBS 里另外作为媒体源播放。
+**关于配音**：在 ④ 导入 WAV/MP3/M4A 后，工作台用 Web Audio 真实音量对口型；导出的播放器受浏览器自动播放策略限制**不会播放声音**，但工程里保存的波形包络 `audio.peaks`（导入时按 500 点采样，归一化上限 4096 点）会让口型按配音节奏开合，WebM 录制同样使用该包络。需要声音时请用 `.yxavatar` 包内 `audio/` 下的原始文件，在 OBS 里另外作为媒体源播放。
 
 **关于动作与时间轴**：在 ④ 选好「成品默认动作」后，角色包、独立 HTML 播放器、纯净播放器与 WebM 都会按该动作自身的时长循环播放动作轨道；不选则只有待机驱动与时间轴事件。整个成品按时间轴时长循环，事件也只在时间轴内触发——因此事件位置会自动避开正末尾（那里永远取不到），缩短时间轴时越界事件会被前移并提示，不会出现「点了却永远不触发」的死事件。
 
@@ -110,20 +110,40 @@ ruic-studio/
 │   ├── app.js              启动 / 帧循环 / 快捷键 / 自检
 │   └── engine-source.js    由 build.mjs 自动生成（勿手改）
 ├── docs/
-│   ├── IMPLEMENTATION.md   实现方案、数据模型、调研结论
-│   ├── ITERATIONS.md       33 轮迭代记录与整体提升对照
-│   ├── ITERATIONS-R2.md    第二轮（交付完整性审计与回归资产重建）迭代记录
-│   └── TECHNICAL_REVIEW.md 技术评估与一致性收尾报告
+│   ├── IMPLEMENTATION.md   实现方案、数据模型、调研结论（首轮终态，历史快照）
+│   ├── ITERATIONS.md       第一轮（轮 1–33）迭代记录与整体提升对照
+│   ├── ITERATIONS-R2.md    第二轮（交付完整性审计与回归资产重建）
+│   ├── ITERATIONS-R3.md    第三轮（安全/状态/时钟，112 轮）
+│   ├── ITERATIONS-R4.md    第四轮（引擎工具层边界，26 轮）
+│   ├── ITERATIONS-R5.md    第五轮（构建/工具层，17 轮）
+│   ├── ITERATIONS-R6.md    第六轮（文档准确性/可访问性，20 轮）
+│   ├── ITERATIONS-R7.md    第七轮（ZIP/音频/测试基础设施，20 轮）
+│   ├── ITERATIONS-R8.md    第八轮（UI 交互/状态/播放器，20 轮）
+│   ├── ITERATIONS-R9.md    第九轮（渲染几何算法，20 轮）
+│   ├── ITERATIONS-R10.md   第十轮（动作/持久化/导出格式，20 轮）
+│   ├── ITERATIONS-R11.md   第十一轮（服务/构建/资源管理，20 轮）
+│   ├── R3-ASSESSMENT.md    第三轮独立技术评估报告
+│   └── TECHNICAL_REVIEW.md 技术评估与一致性收尾（轮 32 历史快照）
 ├── tests/
 │   ├── harness.mjs         Node vm 离线沙箱（模拟 DOM / Canvas / Image / Audio / localStorage）
-│   ├── run.mjs             累计回归断言
+│   ├── run.mjs             累计回归断言（158/158）
 │   ├── bench.mjs           渲染热路径基准
-│   └── server.test.mjs     静态服务黑盒测试
+│   ├── server.test.mjs     静态服务黑盒测试
+│   ├── sea-server.test.mjs EXE 版静态服务黑盒测试
+│   ├── r3-red-probe.mjs    第三轮缺陷复现探针
+│   ├── r4-red-probe.mjs    第四轮缺陷复现探针
+│   ├── r5-red-probe.mjs    第五轮工具层缺陷复现探针
+│   ├── r6-red-probe.mjs    第六轮文档/可访问性缺陷复现探针
+│   ├── r7-red-probe.mjs    第七轮底层正确性缺陷复现探针
+│   ├── r8-red-probe.mjs    第八轮 UI/状态缺陷复现探针
+│   ├── r9-red-probe.mjs    第九轮渲染几何缺陷复现探针
+│   ├── r10-red-probe.mjs   第十轮动作/持久化缺陷复现探针
+│   └── r11-red-probe.mjs   第十一轮服务/构建缺陷复现探针
 ├── tools/
 │   ├── sea-entry.js        EXE 内嵌入口（静态服务 + 自动开浏览器 + 桌面快捷方式）
 │   ├── build-exe.mjs       从源码可复现构建 RuiCStudio.exe（Node SEA）
-│   ├── verify.mjs          一键全量验收（语法 / 构建 / 回归 / 服务 / 基准）
-│   └── browser-selftest.mjs 真机浏览器自检（零依赖 CDP，验证 32/32 与 PLAYER OK）
+│   ├── verify.mjs          一键全量验收（语法/构建/回归/双服务/8 个探针/基准，共 15 项）
+│   └── browser-selftest.mjs 真机浏览器自检（零依赖 CDP，验证 33/33 与 PLAYER OK）
 └── exports/                预留导出目录
 ```
 
@@ -136,23 +156,29 @@ ruic-studio/
 ## 自检与回归
 
 ```bash
-node tools/verify.mjs       # 一键全量验收（推荐：串行跑完下列全部并汇总，任一失败即非零退出）
+node tools/verify.mjs       # 一键全量验收（推荐：串行跑完下列全部 15 项并汇总，任一失败即非零退出）
 # 或逐项运行：
 node build.mjs              # 同步 js/engine-source.js（改过 engine.js 后必跑）
-node tests/run.mjs          # 离线回归断言（Node vm 沙箱）→ TESTS PASS 59/59
-node tests/server.test.mjs  # 静态服务黑盒（自启随机端口）→ SERVER 黑盒 9/9
+node tests/run.mjs          # 离线回归断言（Node vm 沙箱）→ TESTS PASS 158/158
+node tests/server.test.mjs  # 静态服务黑盒（自启随机端口）→ SERVER TESTS PASS 18/18
+node tests/sea-server.test.mjs # EXE 版静态服务黑盒 → SEA SERVER TESTS PASS 11/11
 node tests/bench.mjs        # 渲染热路径基准（可选，看相对差值）
 node tools/browser-selftest.mjs # 真机浏览器自检（可选，需本机 Chrome/Edge；零依赖 CDP）
 ```
 
 > 数字说明：`docs/ITERATIONS.md` 与 `docs/TECHNICAL_REVIEW.md` 中记录的 `TESTS PASS 59/59`
 > 与 `engine-source.js` 45,992 字节，是**第一轮（轮 1–33）在完整开发工作区**的历史验收值。
-> 第二轮分发精简包曾缺失 `tests/`，在隔离工作区重建过 55 条独立断言（详见
-> [`docs/ITERATIONS-R2.md`](docs/ITERATIONS-R2.md)）；公开发布到本仓库时已恢复仓库原有的
-> 59 条全量套件。当前实测为 `TESTS PASS 59/59` + `SERVER 黑盒 9/9`；引擎加固后
-> 内嵌源码为 **50,393** 字节。文档闸门会在数字漂移时精确报错。
+> 本交付包为分发精简版，第二轮重建的离线套件是独立、可离线运行的一套（`tests/`），
+> 当前实测为 `TESTS PASS 158/158` + `SERVER TESTS PASS 18/18` + `SEA SERVER TESTS PASS 11/11`；
+> 第十一轮服务/资源管理加固后内嵌源码为 **59,578** 字节。三套断言覆盖同一批核心不变量，均可用上述命令现场复验；
+> 两条文档闸门会在数字漂移时精确报错（`docs/test-count-gate` / `docs/engine-byte-count-gate`）。详见
+> [`docs/ITERATIONS-R2.md`](docs/ITERATIONS-R2.md)、[`docs/ITERATIONS-R3.md`](docs/ITERATIONS-R3.md)、
+> [`docs/ITERATIONS-R4.md`](docs/ITERATIONS-R4.md)、[`docs/ITERATIONS-R5.md`](docs/ITERATIONS-R5.md)、
+> [`docs/ITERATIONS-R6.md`](docs/ITERATIONS-R6.md)、[`docs/ITERATIONS-R7.md`](docs/ITERATIONS-R7.md)、
+> [`docs/ITERATIONS-R8.md`](docs/ITERATIONS-R8.md)、[`docs/ITERATIONS-R9.md`](docs/ITERATIONS-R9.md)
+> [`docs/ITERATIONS-R10.md`](docs/ITERATIONS-R10.md) 与 [`docs/ITERATIONS-R11.md`](docs/ITERATIONS-R11.md)。
 
-浏览器自检：打开 `http://127.0.0.1:8797/?selftest=1`，页面标题返回 **`SELFTEST PASS 32/32`**；
+浏览器自检：打开 `http://127.0.0.1:8797/?selftest=1`，页面标题返回 **`SELFTEST PASS 33/33`**；
 `player.html?debug=1` 返回 **`PLAYER OK pixels=169`**。这两项已用本机 Chrome 无头模式 + 零依赖 CDP
 实测通过（`node tools/browser-selftest.mjs` → `BROWSER SELFTEST PASS 4/4`），脚本会自动拉起服务并读取真实标题。
 覆盖：示例工程、参数求值与钳制、透明快照像素、ZIP 写读往返、独立播放器在 `srcdoc` 中真实执行并渲染、播放器尊重工程设置、配音波形口型、六个面板、单图自动分层（含闭眼 / A·I·O 差分）、工程规范化、`.yxavatar` / `.mavatar` / JSON 三种导出产物与角色包 ZIP 往返。
