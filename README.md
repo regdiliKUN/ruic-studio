@@ -140,8 +140,11 @@ ruic-studio/
 │   ├── r10-red-probe.mjs   第十轮动作/持久化缺陷复现探针
 │   └── r11-red-probe.mjs   第十一轮服务/构建缺陷复现探针
 ├── tools/
-│   ├── sea-entry.js        EXE 内嵌入口（静态服务 + 自动开浏览器 + 桌面快捷方式）
-│   ├── build-exe.mjs       从源码可复现构建 RuiCStudio.exe（Node SEA）
+│   ├── sea-entry.js        EXE 启动器（无控制台 · 应用窗口 · 单实例 · 关窗自动退出 · 快捷方式）
+│   ├── build-exe.mjs       从源码可复现构建 RuiCStudio.exe（Node SEA + 图标/版本信息 + GUI 子系统）
+│   ├── win-resources.ps1   写入 EXE 图标与版本信息（仅用 Windows 自带 API，替代 rcedit）
+│   ├── build-icon.mjs      由 tools/icon/*.svg 生成多尺寸 RuiCStudio.ico
+│   ├── icon/               应用图标源文件（SVG）与预览
 │   ├── verify.mjs          一键全量验收（语法/构建/回归/双服务/8 个探针/基准，共 15 项）
 │   └── browser-selftest.mjs 真机浏览器自检（零依赖 CDP，验证 33/33 与 PLAYER OK）
 └── exports/                预留导出目录

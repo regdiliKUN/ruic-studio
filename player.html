@@ -1,5 +1,6 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="zh-CN"><head><meta charset="UTF-8">
+<link rel="icon" type="image/svg+xml" href="tools/icon/ruic-icon.svg"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>灵偶工坊 · 纯净播放器</title>
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:transparent;color:#dfe6f5;font:13px/1.6 system-ui,"Microsoft YaHei",sans-serif}
@@ -11,6 +12,7 @@ body.chk{background-image:linear-gradient(45deg,#22283a 25%,transparent 25%),lin
 </style></head><body>
 <div id="wrap"><canvas id="c"></canvas><div id="bar">灵偶工坊纯净播放器 · 按 M 开关麦克风 · 按空格播放/暂停</div><div id="err"></div></div>
 <script src="js/engine.js"></script>
+<script src="js/launcher-link.js"></script>
 <script>
 (function(){
   var q=new URLSearchParams(location.search), clean=q.has('clean')||q.get('chrome')==='0', debugDone=false;

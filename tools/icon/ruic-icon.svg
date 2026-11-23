@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- 灵偶工坊 RuiC Studio 应用图标 · Live2D 的四个核心概念：
+       ① 分层：身后错开的图层平面（一张立绘拆成多个部件图层）
+       ② 网格形变：脸上的变形网格与顶点，向转头方向弯曲
+       ③ 视差与旋转：头部绕颈部枢轴倾斜，五官随角度偏移；半透明虚线是上一帧姿态（洋葱皮）
+       ④ 参数驱动与物理：侧发各自有枢轴并摆动；底部滑杆代表驱动一切的参数 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5a48e8"/>
+      <stop offset=".55" stop-color="#9b5ef0"/>
+      <stop offset="1" stop-color="#ff7fb0"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".28" cy=".16" r=".8">
+      <stop offset="0" stop-color="#fff" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hair" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b2b78"/>
+      <stop offset="1" stop-color="#241850"/>
+    </linearGradient>
+    <linearGradient id="iris" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#241850"/>
+      <stop offset="1" stop-color="#8a6bff"/>
+    </linearGradient>
+    <clipPath id="faceClip"><circle cx="136" cy="128" r="50"/></clipPath>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#2a0f5e" flood-opacity=".4"/>
+    </filter>
+  </defs>
+
+  <rect x="12" y="12" width="232" height="232" rx="58" fill="url(#bg)"/>
+  <rect x="12" y="12" width="232" height="232" rx="58" fill="url(#glow)"/>
+  <rect x="13.5" y="13.5" width="229" height="229" rx="56.5" fill="none" stroke="#fff" stroke-opacity=".25" stroke-width="3"/>
+
+  <!-- ① 分层：错开堆叠的图层平面 -->
+  <g fill="#fff" stroke="#fff" stroke-linejoin="round">
+    <path d="M40 66 L150 44 L168 150 L58 172 Z" fill-opacity=".08" stroke-opacity=".35" stroke-width="2"/>
+    <path d="M56 80 L166 58 L184 164 L74 186 Z" fill-opacity=".12" stroke-opacity=".5" stroke-width="2"/>
+  </g>
+
+  <!-- ③ 洋葱皮：上一帧姿态 -->
+  <g transform="rotate(-14 128 190)" fill="none" stroke="#fff" stroke-opacity=".7" stroke-width="3" stroke-dasharray="7 6">
+    <circle cx="136" cy="128" r="50"/>
+  </g>
+
+  <!-- 当前姿态：整颗头绕颈部枢轴 (128,190) 倾斜 -->
+  <g transform="rotate(9 128 190)" filter="url(#shadow)">
+    <!-- 后发 + 左右侧发（独立部件，各自有枢轴） -->
+    <path d="M80 132 C76 84 104 66 136 66 C170 66 196 86 192 132 L190 150 L82 150 Z" fill="url(#hair)"/>
+    <path d="M86 112 C74 132 74 160 80 184 C86 176 92 168 96 150 Z" fill="#2c1f5e"/>
+    <path d="M186 112 C200 134 202 162 194 186 C188 178 180 168 176 150 Z" fill="#2c1f5e"/>
+    <!-- 脸 -->
+    <circle cx="136" cy="128" r="50" fill="#fff6f0"/>
+    <!-- ② 变形网格（向右弯曲，表示 AngleX 转向） -->
+    <g clip-path="url(#faceClip)" fill="none" stroke="#7c6cff" stroke-opacity=".38" stroke-width="1.6">
+      <path d="M86 102 Q140 94 188 106"/><path d="M86 128 Q144 122 188 132"/><path d="M86 154 Q140 150 188 158"/>
+      <path d="M108 76 Q118 128 112 182"/><path d="M136 76 Q150 128 144 182"/><path d="M164 76 Q178 128 172 182"/>
+    </g>
+    <g fill="#7c6cff" fill-opacity=".7">
+      <circle cx="113.5" cy="99" r="2.6"/><circle cx="141" cy="98.5" r="2.6"/><circle cx="169" cy="101.5" r="2.6"/>
+      <circle cx="116" cy="125" r="2.6"/><circle cx="146" cy="125" r="2.6"/><circle cx="175" cy="128" r="2.6"/>
+      <circle cx="115" cy="152" r="2.6"/><circle cx="146.5" cy="152" r="2.6"/><circle cx="175" cy="155" r="2.6"/>
+    </g>
+    <!-- 刘海 -->
+    <path d="M84 120 C84 88 108 72 136 72 C166 72 190 90 190 122
+             C180 108 170 100 158 96 C154 108 144 112 132 112
+             C138 106 138 100 136 94 C124 104 104 110 84 120 Z" fill="url(#hair)"/>
+    <path d="M140 72 C136 58 146 52 154 56 C148 58 146 64 148 72 Z" fill="#241850"/>
+    <!-- 五官：随转头向右偏移（视差） -->
+    <ellipse cx="124" cy="136" rx="10" ry="13.5" fill="url(#iris)"/>
+    <ellipse cx="164" cy="136" rx="9" ry="13" fill="url(#iris)"/>
+    <circle cx="120" cy="130" r="4" fill="#fff"/><circle cx="160" cy="130" r="3.6" fill="#fff"/>
+    <ellipse cx="110" cy="158" rx="9" ry="5" fill="#ff8fb3" fill-opacity=".55"/>
+    <ellipse cx="176" cy="158" rx="8" ry="5" fill="#ff8fb3" fill-opacity=".55"/>
+    <path d="M138 160 Q146 167 154 160" fill="none" stroke="#241850" stroke-width="3.6" stroke-linecap="round"/>
+    <!-- ④ 侧发枢轴 -->
+    <g fill="#fff" stroke="#5a48e8" stroke-width="2.5">
+      <circle cx="90" cy="116" r="5"/><circle cx="182" cy="116" r="5"/>
+    </g>
+  </g>
+
+  <!-- ④ 物理摆动弧线（侧发末梢） -->
+  <g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-opacity=".85">
+    <path d="M70 168 Q63 181 70 194"/><path d="M60 162 Q51 181 60 200" stroke-opacity=".45"/>
+    <path d="M208 172 Q216 184 211 196"/><path d="M218 166 Q228 182 221 198" stroke-opacity=".45"/>
+  </g>
+
+  <!-- ③ 颈部枢轴与旋转箭头 -->
+  <path d="M84 52 A92 92 0 0 1 176 46" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-opacity=".9"/>
+  <path d="M168 36 L182 46 L166 54 Z" fill="#fff" fill-opacity=".95"/>
+
+  <!-- ④ 参数滑杆 -->
+  <rect x="50" y="210" width="156" height="8" rx="4" fill="#fff" fill-opacity=".3"/>
+  <rect x="50" y="210" width="106" height="8" rx="4" fill="#fff" fill-opacity=".85"/>
+  <circle cx="156" cy="214" r="10" fill="#fff"/>
+  <circle cx="156" cy="214" r="4.5" fill="#ff7fb0"/>
+</svg>

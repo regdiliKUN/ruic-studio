@@ -2,12 +2,11 @@
 cd /d "%~dp0"
 if not exist "RuiCStudio.exe" goto NOEXE
 echo.
-echo   Creating a desktop shortcut for RuiC Studio ...
+echo   Creating desktop + Start menu shortcuts for RuiC Studio ...
 echo.
 "RuiCStudio.exe" --create-shortcut
 echo.
-echo   Done. Right-click the new shortcut on your desktop and choose
-echo   "Open file location" to jump straight to this folder.
+echo   Done. A confirmation dialog shows where the shortcuts were created.
 echo.
 pause
 exit /b 0

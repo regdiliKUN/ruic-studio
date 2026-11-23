@@ -64,6 +64,21 @@ async function main() {
     ok('sea/js-mime', /javascript/.test(r.headers['content-type'] || ''));
     r = await req('GET', '/does-not-exist.xyz');
     ok('sea/404', r.status === 404);
+    // v2 启动器：单实例探测 / 窗口心跳 / 关闭信号 / 图标 MIME / 大文件流式发送
+    r = await req('GET', '/__ruic/ping');
+    ok('sea/ping-signature', r.status === 200 && JSON.parse(String(r.body)).app === 'ruic-studio', String(r.body));
+    r = await req('GET', '/__ruic/heartbeat?id=t1');
+    ok('sea/heartbeat-204', r.status === 204, 'status=' + r.status);
+    r = await req('GET', '/__ruic/ping');
+    ok('sea/heartbeat-counted', JSON.parse(String(r.body)).clients === 1, String(r.body));
+    r = await req('POST', '/__ruic/bye?id=t1');
+    ok('sea/bye-204', r.status === 204, 'status=' + r.status);
+    r = await req('GET', '/__ruic/ping');
+    ok('sea/bye-removes-client', JSON.parse(String(r.body)).clients === 0, String(r.body));
+    r = await req('GET', '/RuiCStudio.ico');
+    ok('sea/ico-mime', r.headers['content-type'] === 'image/x-icon', r.headers['content-type']);
+    r = await req('GET', '/js/engine-source.js');
+    ok('sea/stream-full-body', r.status === 200 && r.body.length === Number(r.headers['content-length']));
     }
   } finally {
     child.kill('SIGTERM');

@@ -21,6 +21,11 @@ build(); // 启动时同步重建内嵌引擎源码，保证导出包与编辑�
 const TEXT = {'Content-Type':'text/plain; charset=utf-8','X-Content-Type-Options':'nosniff'};
 const server = http.createServer(async (req, res) => {
   try {
+    // 与 EXE 启动器同名的内部接口：开发模式下无生命周期管理，仅应答，避免页面心跳刷 404
+    if (req.url.startsWith('/__ruic/')) {
+      if (req.url.startsWith('/__ruic/ping')) { res.writeHead(200, {'Content-Type':'application/json; charset=utf-8'}); return res.end('{"app":"ruic-studio","dev":true}'); }
+      res.writeHead(204); return res.end();
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, Object.assign({Allow:'GET, HEAD'}, TEXT));
       return res.end('只支持 GET / HEAD 请求');

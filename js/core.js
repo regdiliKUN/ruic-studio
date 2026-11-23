@@ -602,11 +602,12 @@
    *  而自动保存原本静默吞掉异常。无损归档统一交给 .yxavatar 角色包。 */
   var LOCAL_AUDIO_LIMIT = 400 * 1024;
   LF.localSnapshot = function () {
-    var p = U.deep(LF.project), a = p.audio;
-    if (a && typeof a.dataUrl === 'string' && a.dataUrl.length > LOCAL_AUDIO_LIMIT) {
-      a.dataUrl = null; a.packedName = null; a.omittedFromLocal = true;
-    }
-    return JSON.stringify(p);
+    // 不再 U.deep 整个工程（stringify→parse→再 stringify 三趟，图层 base64 常有数 MB）：
+    // 仅在需要剥离大配音时，用替换函数给 audio 换一个浅拷贝，单趟序列化完成。
+    var p = LF.project, a = p && p.audio;
+    if (!(a && typeof a.dataUrl === 'string' && a.dataUrl.length > LOCAL_AUDIO_LIMIT)) return JSON.stringify(p);
+    var slim = Object.assign({}, a, { dataUrl: null, packedName: null, omittedFromLocal: true });
+    return JSON.stringify(p, function (k, v) { return v === a ? slim : v; });
   };
   /** 本机持久化的唯一入口：自动保存、关页保存、手动保存都走这里。
    *  统一使用剥离大配音的快照；成功后清 dirty 并通知 UI 刷新保存药丸，
