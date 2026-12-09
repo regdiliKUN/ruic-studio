@@ -80,4 +80,4 @@
 · 想自己重建 EXE：在装有 Node.js 22+ 的机器上 npm i -D postject，再执行 node tools/build-exe.mjs
   （图标源文件在 tools/icon/，改完执行 node tools/build-icon.mjs 重新生成 RuiCStudio.ico）
   （构建脚本与图标在仓库 tools/ 目录；EXE 本体只在 Release 附件里）。
-· 许可：MIT（见 LICENSE），示例角色与图标均为程序化生成，可自由使用。
+· 许可：AGPL-3.0（见 LICENSE），示例角色与图标均为程序化生成，可自由使用。
