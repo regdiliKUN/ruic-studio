@@ -1,3 +1,5 @@
+**简体中文** | [English](README.en.md) | [日本語](README.ja.md)
+
 # 灵偶工坊 · RuiC Studio
 
 > 基于 GitHub 开源项目 [HRuiCcc/RuiC-2D](https://github.com/HRuiCcc/RuiC-2D)（MIT）重构的 **虚拟 Live2D 形象制作流软件**。
